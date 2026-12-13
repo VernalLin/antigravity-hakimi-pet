@@ -57,7 +57,7 @@
 ## 快速使用
 
 ### 方式一：直接下载运行（推荐）
-1. 前往本仓库右侧 [**Releases**](https://github.com/Ling-Wushizao/antigravity-hakimi-pet/releases) 页面下载单文件 `HakimiPet.exe`。
+1. 前往本仓库右侧 [**Releases**](https://github.com/VernalLin/antigravity-hakimi-pet/releases) 页面下载单文件 `HakimiPet.exe`。
 2. 双击即可运行（Windows 10 / 11 系统自带 `.NET Framework 4.x`，无需安装任何额外运行库）。
 3. 右键猫娘或系统托盘图标可打开完整分类菜单：**和猫猫玩** / **Antigravity 联动** / **实用小助手** / **外观与偏好**。
 
