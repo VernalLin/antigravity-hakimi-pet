@@ -37,6 +37,7 @@ namespace HakimiPet
         public string SyncSource { get; set; }
         public string TaskTitle { get; set; }
         public int CompletionSerial { get; set; }
+        public bool IsLongTurnCompletion { get; set; }
         public int ErrorSerial { get; set; }
         public int ConsecutiveErrors { get; set; }
         public DateTime LastActivityUtc { get; set; }
@@ -66,6 +67,7 @@ namespace HakimiPet
             public bool TurnActive;
             public DateTime LastWriteUtc = DateTime.MinValue;
             public DateTime LastEventUtc = DateTime.MinValue;
+            public DateTime TurnStartUtc = DateTime.MinValue;
             public PetMood BusyMood = PetMood.Thinking;
             public string BusyTool = "";
             public string BusyMessage = "";
@@ -116,6 +118,7 @@ namespace HakimiPet
         private DateTime _hissCooldownUntilUtc = DateTime.MinValue;
         private int _consecutiveErrors;
         private int _completionSerial;
+        private bool _lastCompletionWasLong;
         private int _errorSerial;
         private string _taskTitle = "";
 
@@ -360,6 +363,7 @@ namespace HakimiPet
             if (type == "USER_INPUT")
             {
                 fs.TurnActive = true;
+                fs.TurnStartUtc = now;
                 fs.BusyMood = PetMood.Thinking;
                 fs.BusyTool = "";
                 fs.BusyMessage = "收到新任务！大脑开机中…";
@@ -394,11 +398,13 @@ namespace HakimiPet
                 else if (ci >= 0)
                 {
                     // 不带工具调用的回复 = 本回合最终答复
+                    bool wasLong = (fs.TurnStartUtc != DateTime.MinValue && (now - fs.TurnStartUtc).TotalSeconds >= 20.0);
                     fs.TurnActive = false;
                     if (live)
                     {
                         _completionSerial++;
-                        _happyUntilUtc = now.AddSeconds(8.0);
+                        _lastCompletionWasLong = wasLong;
+                        _happyUntilUtc = now.AddSeconds(wasLong ? 10.0 : 8.0);
                     }
                 }
                 else
@@ -517,6 +523,7 @@ namespace HakimiPet
 
             snap.TaskTitle = _taskTitle;
             snap.CompletionSerial = _completionSerial;
+            snap.IsLongTurnCompletion = _lastCompletionWasLong;
             snap.ErrorSerial = _errorSerial;
             snap.ConsecutiveErrors = _consecutiveErrors;
             snap.LastActivityUtc = _lastActivityUtc;
@@ -760,8 +767,8 @@ namespace HakimiPet
         {
             if (string.IsNullOrEmpty(toolName)) return PetMood.Thinking;
             string t = toolName.ToLowerInvariant();
-            if (t.Contains("write") || t.Contains("edit") || t.Contains("replace")) return PetMood.Coding;
-            if (t.Contains("command") || t.Contains("terminal") || t.Contains("workflow") || t.Contains("task")) return PetMood.RunningCommand;
+            if (t.Contains("write") || t.Contains("edit") || t.Contains("replace") || t.Contains("image") || t.Contains("video")) return PetMood.Coding;
+            if (t.Contains("command") || t.Contains("terminal") || t.Contains("workflow") || t.Contains("task") || t.Contains("build") || t.Contains("test")) return PetMood.RunningCommand;
             if (t.Contains("search") || t.Contains("read") || t.Contains("list") || t.Contains("grep") || t.Contains("find") || t.Contains("browser") || t.Contains("doc"))
                 return PetMood.Searching;
             return PetMood.Thinking;
@@ -771,12 +778,14 @@ namespace HakimiPet
         {
             if (string.IsNullOrEmpty(toolName)) return "正在思考中喵…";
             string t = toolName.ToLowerInvariant();
+            if (t.Contains("image") || t.Contains("video") || t.Contains("media")) return "拿起小画笔生成素材中喵~";
             if (t.Contains("write") || t.Contains("edit") || t.Contains("replace")) return "啪嗒啪嗒敲代码中喵~";
+            if (t.Contains("test") || t.Contains("build")) return "戴上安全帽跑构建测试喵！";
             if (t.Contains("command") || t.Contains("terminal")) return "正在跑终端命令喵！";
             if (t.Contains("search") || t.Contains("doc")) return "上网冲浪翻资料喵~";
             if (t.Contains("read") || t.Contains("list") || t.Contains("grep") || t.Contains("find")) return "火眼金睛读代码中…";
             if (t.Contains("browser")) return "正在帮你操作浏览器喵~";
-            if (t.Contains("subagent")) return "召唤影分身猫猫帮忙中…";
+            if (t.Contains("subagent") || t.Contains("workflow") || t.Contains("swarm")) return "召唤影分身猫猫帮忙中…";
             if (t == "update_focus" || t == "update_steps") return "整理一下任务清单喵~";
             return "正在处理：" + toolName;
         }

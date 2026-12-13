@@ -60,9 +60,21 @@ namespace HakimiPet
         private readonly ScaleTransform _scaleTransform;
         private readonly Ellipse _groundShadow;
         private readonly ScaleTransform _shadowScale;
+        private readonly Canvas _accessoryLayer;
+        private readonly System.Windows.Shapes.Path _lv2Star;
+        private readonly Canvas _lv3Charm;
+        private readonly Ellipse _lv4Halo;
         private readonly Canvas _fxLayer;
         private readonly List<ParticleItem> _particles = new List<ParticleItem>();
         private readonly Random _rng = new Random();
+
+        private int _affectionLevel = 1;
+        private bool _showAccessory = true;
+        private bool _isPerching = false;
+        private int _walkRightCount = 2;
+        private int _walkLeftCount = 2;
+        private int _actionVariant = 0;
+        private int _moodVariant = 0;
 
         private PetMood _mood = PetMood.Idle;
         private ActionOverlay _action = ActionOverlay.None;
@@ -182,6 +194,51 @@ namespace HakimiPet
             _spriteRig.Children.Add(_prevImage);
             _spriteRig.Children.Add(_mainImage);
 
+            // Unlockable affection-level visual accessories (move & scale smoothly with _spriteRig!)
+            _accessoryLayer = new Canvas { Width = 230, Height = 230, IsHitTestVisible = false };
+            _lv4Halo = new Ellipse
+            {
+                Width = 92,
+                Height = 20,
+                Stroke = new LinearGradientBrush(Color.FromArgb(220, 255, 224, 130), Color.FromArgb(220, 194, 152, 255), 0),
+                StrokeThickness = 3.2,
+                Fill = new SolidColorBrush(Color.FromArgb(36, 255, 232, 165)),
+                Visibility = Visibility.Collapsed
+            };
+            SetLeft(_lv4Halo, 69);
+            SetTop(_lv4Halo, 4);
+            _accessoryLayer.Children.Add(_lv4Halo);
+
+            _lv2Star = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 9,0 Q 10.5,7.5 18,9 Q 10.5,10.5 9,18 Q 7.5,10.5 0,9 Q 7.5,7.5 9,0 Z"),
+                Fill = new LinearGradientBrush(Color.FromRgb(255, 236, 145), Color.FromRgb(198, 162, 255), 45),
+                Stroke = new SolidColorBrush(Color.FromRgb(138, 108, 198)),
+                StrokeThickness = 1.0,
+                Visibility = Visibility.Collapsed
+            };
+            SetLeft(_lv2Star, 178);
+            SetTop(_lv2Star, 26);
+            _accessoryLayer.Children.Add(_lv2Star);
+
+            _lv3Charm = new Canvas { Width = 28, Height = 18, Visibility = Visibility.Collapsed };
+            System.Windows.Shapes.Path fishCharm = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 2,9 Q 10,1 19,7 L 26,2 L 24,9 L 26,16 L 19,11 Q 10,17 2,9 Z"),
+                Fill = new LinearGradientBrush(Color.FromRgb(255, 226, 130), Color.FromRgb(255, 168, 92), 90),
+                Stroke = new SolidColorBrush(Color.FromRgb(148, 86, 46)),
+                StrokeThickness = 1.2
+            };
+            Ellipse fishEye = new Ellipse { Width = 2.8, Height = 2.8, Fill = new SolidColorBrush(Color.FromRgb(82, 48, 32)) };
+            SetLeft(fishEye, 7); SetTop(fishEye, 7.2);
+            _lv3Charm.Children.Add(fishCharm);
+            _lv3Charm.Children.Add(fishEye);
+            SetLeft(_lv3Charm, 22);
+            SetTop(_lv3Charm, 34);
+            _accessoryLayer.Children.Add(_lv3Charm);
+
+            _spriteRig.Children.Add(_accessoryLayer);
+
             _scaleTransform = new ScaleTransform(1.0, 1.0, 115, 215);
             _skewTransform = new SkewTransform(0.0, 0.0, 115, 215);
             _rotateTransform = new RotateTransform(0.0, 115, 132);
@@ -210,10 +267,13 @@ namespace HakimiPet
             Assembly asm = Assembly.GetExecutingAssembly();
             string[] keys = new string[]
             {
-                "idle", "idle_blink", "thinking", "coding", "searching",
-                "hissing", "happy", "sleepy", "dragged",
-                "shy", "eating", "startled", "dizzy",
-                "stretch", "walk_r1", "walk_r2", "walk_l1", "walk_l2", "full"
+                "idle", "idle_blink", "thinking", "coding", "coding_2", "searching",
+                "hissing", "happy", "happy_2", "sleepy", "sleepy_2", "dragged",
+                "shy", "eating", "eating_2", "startled", "dizzy",
+                "stretch", "full",
+                "walk_r1", "walk_r2", "walk_r3", "walk_r4",
+                "walk_l1", "walk_l2", "walk_l3", "walk_l4",
+                "peek_top", "peek_left", "peek_right", "perch"
             };
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
 
@@ -228,6 +288,14 @@ namespace HakimiPet
                 }
                 if (bmp != null) _sprites[k] = bmp;
             }
+
+            _walkRightCount = 0;
+            for (int i = 1; i <= 4; i++) { if (_sprites.ContainsKey("walk_r" + i)) _walkRightCount = i; else break; }
+            if (_walkRightCount < 1) _walkRightCount = 1;
+
+            _walkLeftCount = 0;
+            for (int i = 1; i <= 4; i++) { if (_sprites.ContainsKey("walk_l" + i)) _walkLeftCount = i; else break; }
+            if (_walkLeftCount < 1) _walkLeftCount = 1;
         }
 
         private static BitmapImage TryLoadResource(Assembly asm, string resName)
@@ -299,6 +367,30 @@ namespace HakimiPet
             _currentKey = key;
         }
 
+        public bool IsPerching
+        {
+            get { return _isPerching; }
+        }
+
+        public void SetPerching(bool perching)
+        {
+            if (_isPerching != perching)
+            {
+                _isPerching = perching;
+                if (perching)
+                {
+                    _action = ActionOverlay.None;
+                    _squashPulse = 0.85;
+                }
+            }
+        }
+
+        public void SetAffectionVisual(int level, bool showAccessory)
+        {
+            _affectionLevel = level;
+            _showAccessory = showAccessory;
+        }
+
         public bool IsPeeking
         {
             get { return _peekEdge != PeekEdge.None && (_peekTarget > 0.01 || _peekProgress > 0.02); }
@@ -355,6 +447,7 @@ namespace HakimiPet
             if (_mood != mood)
             {
                 _mood = mood;
+                _moodVariant = _rng.Next(2);
                 if (mood == PetMood.Happy)
                 {
                     TriggerHop(160);
@@ -523,6 +616,7 @@ namespace HakimiPet
             _action = act;
             _actionTimer = 0;
             _actionDuration = duration;
+            _actionVariant = _rng.Next(2);
         }
 
         private void TriggerHop(double speed)
@@ -750,45 +844,46 @@ namespace HakimiPet
             if (_peekEdge != PeekEdge.None && !_isDragging)
             {
                 double dip = Math.Sin(_peekShyDip * Math.PI) * 0.48;
-                double happyBoost = (_mood == PetMood.Happy) ? 0.22 : 0.0;
-                double sneakyWave = (_peekElapsed > 1.2) ? (Math.Sin(_time * 1.45) * 0.055) : 0.0;
-                double earTwitch = (_peekElapsed > 0.35 && _peekElapsed < 0.85) ? (Math.Sin(_time * 18.0) * 0.018) : 0.0;
-                double eff = Math.Max(0.0, Math.Min(1.22, _peekProgress - dip - _peekCursorHide + happyBoost + sneakyWave + earTwitch));
+                // Strictly <= 0 so sneaky breathing only dips slightly inward behind the border and NEVER floats past it!
+                double sneakyWave = (_peekElapsed > 1.2) ? ((Math.Sin(_time * 1.45) - 1.0) * 0.032) : 0.0;
+                double earTwitch = (_peekElapsed > 0.35 && _peekElapsed < 0.85) ? ((Math.Sin(_time * 18.0) - 1.0) * 0.012) : 0.0;
+                double eff = Math.Max(0.0, Math.Min(1.0, _peekProgress - dip - _peekCursorHide + sneakyWave + earTwitch));
 
                 _groundShadow.Opacity = 0.0;
                 _skewTransform.AngleX = 0;
+                // Lock scale & rotation while gripping the border so paws never pull away from the window edge
+                sx = 1.0;
+                sy = 1.0;
+                rot = 0.0;
 
                 if (_peekEdge == PeekEdge.Top)
                 {
-                    // Hidden strictly below y=172 (AGY window top border); rises up ears-first then starry eyes!
-                    double borderY = 172.0;
+                    // Dedicated peek_top.png opaque bottom is y=231.8 in _pet; tuck +3px into borderY=231.5 so paws never separate
+                    double borderY = 231.5;
                     double hiddenOffset = 166.0;
-                    double peekedOffset = 38.0;
-                    _peekShiftTransform.X = Math.Sin(_time * 0.9) * 3.5;
+                    double peekedOffset = 3.0;
+                    _peekShiftTransform.X = Math.Sin(_time * 0.9) * 2.0; // parallel to top edge only
                     _peekShiftTransform.Y = hiddenOffset - (hiddenOffset - peekedOffset) * eff;
-                    rot = _peekLookAngle + Math.Sin(_time * 1.6) * 2.2 + (_peekShyDip > 0.05 ? -9.0 * Math.Sin(_peekShyDip * Math.PI) : 0.0);
                     Clip = new RectangleGeometry(new Rect(-20, -40, 280, borderY + 40));
                 }
                 else if (_peekEdge == PeekEdge.Right)
                 {
-                    // Hidden strictly left of x=62 (AGY window right border); leans out right!
-                    double borderX = 62.0;
-                    double hiddenOffset = -164.0;
-                    double peekedOffset = -32.0;
+                    // Dedicated peek_right.png opaque left is x=7.9 in _pet; tuck -3px into borderX=8.0 so paws stay glued
+                    double borderX = 8.0;
+                    double hiddenOffset = -162.0;
+                    double peekedOffset = -3.0;
                     _peekShiftTransform.X = hiddenOffset + (peekedOffset - hiddenOffset) * eff;
-                    _peekShiftTransform.Y = 10.0 + Math.Sin(_time * 1.3) * 3.0;
-                    rot = 26.0 * eff + _peekLookAngle * 0.55;
+                    _peekShiftTransform.Y = Math.Sin(_time * 1.2) * 2.0; // parallel to right edge only
                     Clip = new RectangleGeometry(new Rect(borderX, -40, 260, 320));
                 }
                 else if (_peekEdge == PeekEdge.Left)
                 {
-                    // Hidden strictly right of x=178 (AGY window left border / screen right edge); leans out left!
-                    double borderX = 178.0;
-                    double hiddenOffset = 164.0;
-                    double peekedOffset = 32.0;
+                    // Dedicated peek_left.png opaque right is x=231.4 in _pet; tuck +3px into borderX=231.5 so paws stay glued
+                    double borderX = 231.5;
+                    double hiddenOffset = 162.0;
+                    double peekedOffset = 3.0;
                     _peekShiftTransform.X = hiddenOffset + (peekedOffset - hiddenOffset) * eff;
-                    _peekShiftTransform.Y = 10.0 + Math.Sin(_time * 1.3) * 3.0;
-                    rot = -26.0 * eff + _peekLookAngle * 0.55;
+                    _peekShiftTransform.Y = Math.Sin(_time * 1.2) * 2.0; // parallel to left edge only
                     Clip = new RectangleGeometry(new Rect(-40, -40, borderX + 40, 320));
                 }
             }
@@ -797,10 +892,45 @@ namespace HakimiPet
                 _peekShiftTransform.X = 0;
                 _peekShiftTransform.Y = 0;
                 Clip = null;
-                double airFactor = (_isDragging || _isAirborne) ? 0.52 : Math.Max(0.45, 1.0 + ty / 85.0);
-                _shadowScale.ScaleX = airFactor;
-                _shadowScale.ScaleY = airFactor;
-                _groundShadow.Opacity = (_isDragging || _isAirborne) ? 0.22 : (0.82 * airFactor);
+                if (_isPerching && !_isDragging && !_isAirborne)
+                {
+                    _groundShadow.Opacity = 0.0;
+                    sx = 1.0;
+                    sy = 1.0 + breath * 0.010;
+                    ty = 0.0;
+                    rot = 0.0;
+                }
+                else
+                {
+                    double airFactor = (_isDragging || _isAirborne) ? 0.52 : Math.Max(0.45, 1.0 + ty / 85.0);
+                    _shadowScale.ScaleX = airFactor;
+                    _shadowScale.ScaleY = airFactor;
+                    _groundShadow.Opacity = (_isDragging || _isAirborne) ? 0.22 : (0.82 * airFactor);
+                }
+            }
+
+            // Update unlockable affection-level accessories
+            bool showAcc = _showAccessory && _peekEdge == PeekEdge.None && !_isDragging && _mood != PetMood.Offline;
+            _lv2Star.Visibility = (showAcc && _affectionLevel >= 2) ? Visibility.Visible : Visibility.Collapsed;
+            _lv3Charm.Visibility = (showAcc && _affectionLevel >= 3) ? Visibility.Visible : Visibility.Collapsed;
+            _lv4Halo.Visibility = (showAcc && _affectionLevel >= 4) ? Visibility.Visible : Visibility.Collapsed;
+            if (showAcc)
+            {
+                if (_affectionLevel >= 2)
+                {
+                    SetTop(_lv2Star, 24.0 + Math.Sin(_time * 2.8) * 4.5);
+                    _lv2Star.Opacity = 0.72 + 0.28 * Math.Sin(_time * 4.2);
+                }
+                if (_affectionLevel >= 3)
+                {
+                    SetTop(_lv3Charm, 34.0 + Math.Sin(_time * 2.3 + 1.4) * 4.0);
+                    _lv3Charm.Opacity = 0.88;
+                }
+                if (_affectionLevel >= 4)
+                {
+                    SetTop(_lv4Halo, 3.0 + Math.Sin(_time * 2.0) * 2.5);
+                    _lv4Halo.Opacity = 0.68 + 0.25 * Math.Sin(_time * 3.1);
+                }
             }
 
             _scaleTransform.ScaleX = sx;
@@ -819,13 +949,13 @@ namespace HakimiPet
             if (_isDragging || _isAirborne) return "dragged";
             if (_mood == PetMood.Hissing) return "hissing";
 
-            // Cute sneaky expressions when peeking from behind AGY window border
+            // Dedicated sneaky edge-gripping sprites when peeking from behind AGY window border!
             if (_peekEdge != PeekEdge.None)
             {
+                if (_peekEdge == PeekEdge.Top && _sprites.ContainsKey("peek_top")) return "peek_top";
+                if (_peekEdge == PeekEdge.Right && _sprites.ContainsKey("peek_right")) return "peek_right";
+                if (_peekEdge == PeekEdge.Left && _sprites.ContainsKey("peek_left")) return "peek_left";
                 if (_peekShyDip > 0.08 || _peekCursorHide > 0.25) return "shy";
-                if (_mood == PetMood.Happy) return "happy";
-                if (_mood == PetMood.Searching) return "searching";
-                if (_mood == PetMood.Thinking || _mood == PetMood.Worried) return "thinking";
                 return (_blinkRemain > 0 && _sprites.ContainsKey("idle_blink")) ? "idle_blink" : "idle";
             }
 
@@ -833,13 +963,14 @@ namespace HakimiPet
             {
                 case ActionOverlay.Petting:
                 case ActionOverlay.SpinJump:
-                    return "happy";
+                    return (_actionVariant == 1 && _sprites.ContainsKey("happy_2")) ? "happy_2" : "happy";
                 case ActionOverlay.ShyPoke:
                     return "shy";
                 case ActionOverlay.Startled:
                     return "startled";
                 case ActionOverlay.EatingSnack:
-                    return "eating";
+                    // Pick either blue fish cookie or golden taiyaki consistently for the whole bite (never flash between them!)
+                    return (_actionVariant == 1 && _sprites.ContainsKey("eating_2")) ? "eating_2" : "eating";
                 case ActionOverlay.FullRefuse:
                     return "full";
                 case ActionOverlay.StretchWake:
@@ -849,18 +980,32 @@ namespace HakimiPet
                 case ActionOverlay.CuriousLook:
                     return "searching";
                 case ActionOverlay.Walking:
-                    _walkPhase += dt * 4.8;
-                    int frameIdx = (((int)_walkPhase) % 2) + 1;
-                    return (_walkDir > 0) ? ("walk_r" + frameIdx) : ("walk_l" + frameIdx);
+                    if (_walkDir > 0)
+                    {
+                        _walkPhase += dt * (_walkRightCount >= 4 ? 6.2 : 4.8);
+                        int frameIdx = (((int)_walkPhase) % _walkRightCount) + 1;
+                        return "walk_r" + frameIdx;
+                    }
+                    else
+                    {
+                        _walkPhase += dt * (_walkLeftCount >= 4 ? 6.2 : 4.8);
+                        int frameIdx = (((int)_walkPhase) % _walkLeftCount) + 1;
+                        return "walk_l" + frameIdx;
+                    }
+            }
+
+            if (_isPerching && (_mood == PetMood.Idle || _mood == PetMood.Thinking) && _sprites.ContainsKey("perch"))
+            {
+                return "perch";
             }
 
             switch (_mood)
             {
                 case PetMood.Happy:
-                    return "happy";
+                    return (_moodVariant == 1 && _sprites.ContainsKey("happy_2")) ? "happy_2" : "happy";
                 case PetMood.Coding:
                 case PetMood.RunningCommand:
-                    return "coding";
+                    return (_moodVariant == 1 && _sprites.ContainsKey("coding_2")) ? "coding_2" : "coding";
                 case PetMood.Searching:
                     return "searching";
                 case PetMood.Thinking:
@@ -868,7 +1013,7 @@ namespace HakimiPet
                     return "thinking";
                 case PetMood.Sleepy:
                 case PetMood.Offline:
-                    return "sleepy";
+                    return (((int)(_time / 2.6)) % 2 == 1 && _sprites.ContainsKey("sleepy_2")) ? "sleepy_2" : "sleepy";
                 default:
                     return (_blinkRemain > 0 && _sprites.ContainsKey("idle_blink")) ? "idle_blink" : "idle";
             }

@@ -8,10 +8,13 @@ $outExe = Join-Path $root "HakimiPet.exe"
 $icoPath = Join-Path $root "hakimi.ico"
 
 $spriteNames = @(
-    "idle.png","idle_blink.png","thinking.png","coding.png","searching.png",
-    "hissing.png","happy.png","sleepy.png","dragged.png",
-    "shy.png","eating.png","startled.png","dizzy.png",
-    "stretch.png","walk_r1.png","walk_r2.png","walk_l1.png","walk_l2.png","full.png"
+    "idle.png","idle_blink.png","thinking.png","coding.png","coding_2.png","searching.png",
+    "hissing.png","happy.png","happy_2.png","sleepy.png","sleepy_2.png","dragged.png",
+    "shy.png","eating.png","eating_2.png","startled.png","dizzy.png",
+    "stretch.png","full.png",
+    "walk_r1.png","walk_r2.png","walk_r3.png","walk_r4.png",
+    "walk_l1.png","walk_l2.png","walk_l3.png","walk_l4.png",
+    "peek_top.png","peek_left.png","peek_right.png","perch.png"
 )
 
 $resArgs = @()
@@ -41,6 +44,7 @@ $argsList = @(
     "/r:$fxDir\System.Web.Extensions.dll"
 ) + $resArgs + @(
     (Join-Path $root "SettingsStore.cs"),
+    (Join-Path $root "SoundFx.cs"),
     (Join-Path $root "SyncEngine.cs"),
     (Join-Path $root "HakimiSpriteControl.cs"),
     (Join-Path $root "MainWindow.cs"),

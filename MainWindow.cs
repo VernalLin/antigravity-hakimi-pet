@@ -7,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -55,6 +56,15 @@ namespace HakimiPet
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
 
         private readonly HakimiSpriteControl _pet;
         private readonly Border _bubbleBorder;
@@ -132,7 +142,8 @@ namespace HakimiPet
         private double _prePeekLeft = -1;
         private double _prePeekTop = -1;
         private DateTime _demoPeekUntilUtc = DateTime.MinValue;
-        private DateTime _agyRectSampleUtc = DateTime.MinValue;
+        private IntPtr _trackedAgyHwnd = IntPtr.Zero;
+        private DateTime _lastAgyEnumUtc = DateTime.MinValue;
         private bool _hasAgyRect = false;
         private Rect _cachedAgyRect;
         private bool _wasWorkingTurn = false;
@@ -144,20 +155,38 @@ namespace HakimiPet
         private double _peekAnchorRatio = 0.72;
         private int _peekEdgeRoll = 0;
 
+        // Perch on AGY title bar, Focus click-through mode, Pomodoro timer
+        private bool _isPerchingOnAgy = false;
+        private double _perchAnchorRatio = 0.78;
+        private bool _focusPassThrough = false;
+        private bool _pomodoroActive = false;
+        private DateTime _pomodoroEndUtc = DateTime.MinValue;
+
         // Context menu items
         private MenuItem _miSyncInfo;
         private MenuItem _miAffectionInfo;
         private MenuItem _miChaseMode;
         private MenuItem _miAllowPatrol;
         private MenuItem _miPeekOnWork;
+        private MenuItem _miPerchOnWindow;
+        private MenuItem _miPerchNow;
+        private MenuItem _miPomodoro;
+        private MenuItem _miFocusMode;
+        private MenuItem _miSoundEnabled;
+        private MenuItem _miShowAccessory;
         private MenuItem _miTopmost;
         private MenuItem _miShowBubble;
         private MenuItem _miFullscreenHide;
         private MenuItem _miExitWithAgy;
+        private Forms.ToolStripMenuItem _trayFocusItem;
 
         public MainWindow(string lsAddress, string csrfToken, string conversationId)
         {
             _settings = PetSettings.Load();
+            SoundFx.Enabled = _settings.SoundEnabled;
+            _nextStretchReminderUtc = (_settings.WaterReminderMinutes > 0)
+                ? DateTime.UtcNow.AddMinutes(_settings.WaterReminderMinutes)
+                : DateTime.MaxValue;
 
             Title = "哈基米猫娘桌宠 (Antigravity Sync)";
             Width = 280 * _settings.Scale;
@@ -255,6 +284,7 @@ namespace HakimiPet
 
             BuildContextMenu();
             UpdateAffectionMenuText();
+            _pet.SetAffectionVisual(GetAffectionLevel(), _settings.ShowAffectionAccessory);
             InitTrayIcon();
 
             _syncEngine = new AntigravitySyncEngine(lsAddress, csrfToken, conversationId);
@@ -369,6 +399,19 @@ namespace HakimiPet
             };
             miAgy.Items.Add(_miPeekOnWork);
 
+            _miPerchNow = new MenuItem { Header = "趴在 AGY 窗口顶部", IsCheckable = true, IsChecked = false };
+            _miPerchNow.Click += delegate { TogglePerchOnAgy(); };
+            miAgy.Items.Add(_miPerchNow);
+
+            _miPerchOnWindow = new MenuItem { Header = "待机时允许偶尔趴在 AGY 顶部", IsCheckable = true, IsChecked = _settings.PerchOnWindow };
+            _miPerchOnWindow.Click += delegate
+            {
+                _settings.PerchOnWindow = _miPerchOnWindow.IsChecked;
+                if (!_settings.PerchOnWindow) ExitPerch();
+                _settings.Save();
+            };
+            miAgy.Items.Add(_miPerchOnWindow);
+
             _miExitWithAgy = new MenuItem { Header = "随 Antigravity 关闭自动退出", IsCheckable = true, IsChecked = _settings.ExitWithAntigravity };
             _miExitWithAgy.Click += delegate
             {
@@ -379,6 +422,26 @@ namespace HakimiPet
 
             menu.Items.Add(miAgy);
 
+            // 3.5 Utility Helper (Pomodoro / Water Reminder / Focus Mode)
+            MenuItem miTools = new MenuItem { Header = "实用小助手" };
+
+            _miPomodoro = new MenuItem { Header = "开始 25 分钟番茄钟" };
+            _miPomodoro.Click += delegate { TogglePomodoro(); };
+            miTools.Items.Add(_miPomodoro);
+
+            MenuItem miWater = new MenuItem { Header = "喝水/伸懒腰提醒间隔" };
+            AddDemoItem(miWater, "关闭提醒", delegate { SetWaterReminderMinutes(0); });
+            AddDemoItem(miWater, "每 30 分钟", delegate { SetWaterReminderMinutes(30); });
+            AddDemoItem(miWater, "每 50 分钟 (默认)", delegate { SetWaterReminderMinutes(50); });
+            AddDemoItem(miWater, "每 60 分钟", delegate { SetWaterReminderMinutes(60); });
+            miTools.Items.Add(miWater);
+
+            _miFocusMode = new MenuItem { Header = "专注防误触模式 (半透明+鼠标穿透)", IsCheckable = true, IsChecked = false };
+            _miFocusMode.Click += delegate { SetFocusPassThrough(_miFocusMode.IsChecked); };
+            miTools.Items.Add(_miFocusMode);
+
+            menu.Items.Add(miTools);
+
             // 4. Appearance & Preferences
             MenuItem miPrefs = new MenuItem { Header = "外观与偏好" };
 
@@ -387,6 +450,25 @@ namespace HakimiPet
             AddDemoItem(miScale, "中 (100%)", delegate { SetPetScale(1.0); });
             AddDemoItem(miScale, "大 (125%)", delegate { SetPetScale(1.25); });
             miPrefs.Items.Add(miScale);
+
+            _miSoundEnabled = new MenuItem { Header = "开启轻音效", IsCheckable = true, IsChecked = _settings.SoundEnabled };
+            _miSoundEnabled.Click += delegate
+            {
+                _settings.SoundEnabled = _miSoundEnabled.IsChecked;
+                SoundFx.Enabled = _settings.SoundEnabled;
+                _settings.Save();
+                if (_settings.SoundEnabled) SoundFx.Play(PetSoundKind.Pat);
+            };
+            miPrefs.Items.Add(_miSoundEnabled);
+
+            _miShowAccessory = new MenuItem { Header = "显示好感度专属光效/挂件", IsCheckable = true, IsChecked = _settings.ShowAffectionAccessory };
+            _miShowAccessory.Click += delegate
+            {
+                _settings.ShowAffectionAccessory = _miShowAccessory.IsChecked;
+                _pet.SetAffectionVisual(GetAffectionLevel(), _settings.ShowAffectionAccessory);
+                _settings.Save();
+            };
+            miPrefs.Items.Add(_miShowAccessory);
 
             _miTopmost = new MenuItem { Header = "始终置顶", IsCheckable = true, IsChecked = _settings.Topmost };
             _miTopmost.Click += delegate
@@ -490,6 +572,13 @@ namespace HakimiPet
             {
                 Dispatcher.BeginInvoke(new Action(delegate { FocusAntigravityWindow(); }));
             });
+            _trayFocusItem = new Forms.ToolStripMenuItem("专注防误触模式 (鼠标穿透)");
+            _trayFocusItem.CheckOnClick = false;
+            _trayFocusItem.Click += delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { SetFocusPassThrough(!_focusPassThrough); }));
+            };
+            cms.Items.Add(_trayFocusItem);
             cms.Items.Add("退出", null, delegate
             {
                 Dispatcher.BeginInvoke(new Action(delegate { Close(); }));
@@ -580,15 +669,21 @@ namespace HakimiPet
 
             if (announceLevelChange && newLv != oldLv)
             {
+                _pet.SetAffectionVisual(newLv, _settings.ShowAffectionAccessory);
                 if (newLv > oldLv)
                 {
+                    SoundFx.Play(PetSoundKind.LevelUp);
                     _pet.TriggerSpinJump();
-                    ShowSpeech(string.Format("好感度升到 Lv.{0}「{1}」啦！解锁更多亲密互动喵~", newLv, GetAffectionTitle(newLv)), 4.8);
+                    ShowSpeech(string.Format("好感度升到 Lv.{0}「{1}」啦！解锁更多亲密互动与专属光效喵~", newLv, GetAffectionTitle(newLv)), 4.8);
                 }
                 else
                 {
                     ShowSpeech(string.Format("呜…好感度降回 Lv.{0}「{1}」了…要温柔对本喵嘛…", newLv, GetAffectionTitle(newLv)), 4.5);
                 }
+            }
+            else
+            {
+                _pet.SetAffectionVisual(newLv, _settings.ShowAffectionAccessory);
             }
         }
 
@@ -626,6 +721,7 @@ namespace HakimiPet
             int gain = gentleRub ? 1 : 2;
             ChangeAffection(gain, false, true);
             bool leveled = (GetAffectionLevel() != oldLv);
+            if (!leveled) SoundFx.Play(PetSoundKind.Pat);
 
             if (lv == 1)
             {
@@ -697,6 +793,7 @@ namespace HakimiPet
 
             _satiety = Math.Min(100.0, _satiety + 28.0);
             _pet.TriggerEatSnack();
+            SoundFx.Play(PetSoundKind.Eat);
             int prevLv = GetAffectionLevel();
             ChangeAffection(4, true, true);
             if (GetAffectionLevel() == prevLv)
@@ -723,6 +820,7 @@ namespace HakimiPet
             WakeIfSleeping();
             StopPatrol();
             _pet.TriggerSpinJump();
+            SoundFx.Play(PetSoundKind.Jump);
             int oldLv = GetAffectionLevel();
             ChangeAffection(2, false, true);
             if (GetAffectionLevel() == oldLv)
@@ -743,6 +841,7 @@ namespace HakimiPet
             _manualMood = PetMood.Hissing;
             _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(seconds);
             _pet.TriggerHissBurst();
+            SoundFx.Play(PetSoundKind.Hiss);
             ShowSpeech(msg, seconds);
         }
 
@@ -820,6 +919,7 @@ namespace HakimiPet
         {
             _mouseDownPending = false;
             StopPatrol();
+            if (_isPerchingOnAgy) ExitPerch();
             bool pulledFromPeek = (_inPeekSession || _pet.IsPeeking);
             if (pulledFromPeek)
             {
@@ -1121,7 +1221,7 @@ namespace HakimiPet
                 DateTime now = DateTime.UtcNow;
                 if (now > _manualOverrideUntilUtc)
                 {
-                    // Completion event with task title + affection bonus!
+                    // Completion event with task title + affection bonus + chime!
                     if (snap.CompletionSerial != _lastCompletionSerial)
                     {
                         _lastCompletionSerial = snap.CompletionSerial;
@@ -1129,11 +1229,14 @@ namespace HakimiPet
                         ChangeAffection(1, false, true);
                         if (GetAffectionLevel() == oldLv)
                         {
+                            SoundFx.Play(PetSoundKind.Done);
+                            if (snap.IsLongTurnCompletion) _pet.TriggerSpinJump();
                             string suffix = (oldLv >= 3) ? "辛苦啦主人~ 点本喵查看 (♥+1)" : "点本喵查看~ (♥+1)";
+                            string prefix = snap.IsLongTurnCompletion ? "长任务圆满完工！" : "";
                             string doneMsg = string.IsNullOrEmpty(snap.TaskTitle)
-                                ? ("搞定啦！" + suffix)
-                                : string.Format("「{0}」搞定啦！{1}", snap.TaskTitle, suffix);
-                            ShowSpeech(doneMsg, 6.5);
+                                ? (prefix + "搞定啦！" + suffix)
+                                : string.Format("{0}「{1}」搞定啦！{2}", prefix, snap.TaskTitle, suffix);
+                            ShowSpeech(doneMsg, snap.IsLongTurnCompletion ? 7.5 : 6.5);
                         }
                     }
                     else if (snap.ErrorSerial != _lastErrorSerial)
@@ -1183,9 +1286,22 @@ namespace HakimiPet
                     UpdateAffectionMenuText();
                 }
                 CheckFullscreenGame();
-                if (now >= _nextStretchReminderUtc && Visibility == Visibility.Visible && !_isDragging)
+                if (_pomodoroActive)
                 {
-                    _nextStretchReminderUtc = now.AddMinutes(50);
+                    if (now >= _pomodoroEndUtc)
+                    {
+                        _pomodoroActive = false;
+                        if (_miPomodoro != null) _miPomodoro.Header = "开始 25 分钟番茄钟";
+                        SoundFx.Play(PetSoundKind.Reminder);
+                        _pet.TriggerSpinJump();
+                        ShowSpeech("叮咚！25 分钟番茄钟结束啦，休息 5 分钟喝口水喵~", 6.5);
+                    }
+                    UpdateStatusBadge(_latestSnapshot);
+                }
+                if (_settings.WaterReminderMinutes > 0 && now >= _nextStretchReminderUtc && Visibility == Visibility.Visible && !_isDragging)
+                {
+                    _nextStretchReminderUtc = now.AddMinutes(_settings.WaterReminderMinutes);
+                    SoundFx.Play(PetSoundKind.Reminder);
                     _pet.TriggerStretchWake();
                     ShowSpeech("陪主人忙好久啦~ 起来伸个懒腰喝口水吧喵！", 5.5);
                 }
@@ -1258,12 +1374,13 @@ namespace HakimiPet
 
             // Peek sneakily from behind Antigravity window border while working!
             UpdateAgyBorderPeek(now, effectiveMood, wa);
+            UpdateAgyWindowPerch(now, effectiveMood, wa);
 
-            // Tease / chase-cursor mode OR autonomous patrol walk (paused while peeking)
+            // Tease / chase-cursor mode OR autonomous patrol walk (paused while peeking or perching)
             double curDipX, curDipY;
             bool gotCursor = TryGetCursorDip(out curDipX, out curDipY);
 
-            if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && _chaseMouseMode && gotCursor && effectiveMood != PetMood.Offline)
+            if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _chaseMouseMode && gotCursor && effectiveMood != PetMood.Offline)
             {
                 StopPatrol();
                 double targetX = Math.Max(wa.Left + 10, Math.Min(wa.Right - Width - 10, curDipX - Width * 0.5));
@@ -1279,7 +1396,7 @@ namespace HakimiPet
                     _pet.SetWalking(false, 1);
                 }
             }
-            else if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && _settings.AllowPatrol && effectiveMood == PetMood.Idle && !_pet.IsPerformingAction)
+            else if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _settings.AllowPatrol && effectiveMood == PetMood.Idle && !_pet.IsPerformingAction)
             {
                 if (_isPatrolling)
                 {
@@ -1410,13 +1527,10 @@ namespace HakimiPet
 
             if (wantPeek)
             {
-                if ((now - _agyRectSampleUtc).TotalMilliseconds >= 90)
-                {
-                    _agyRectSampleUtc = now;
-                    Rect r;
-                    _hasAgyRect = TryGetAntigravityWindowRect(out r);
-                    if (_hasAgyRect) _cachedAgyRect = r;
-                }
+                // Real-time 60Hz border tracking (fast DWM query on cached HWND, re-enumerates every 500ms)
+                Rect r;
+                _hasAgyRect = TryGetAntigravityWindowRect(out r);
+                if (_hasAgyRect) _cachedAgyRect = r;
 
                 if (!_hasAgyRect && !demoActive)
                 {
@@ -1427,11 +1541,13 @@ namespace HakimiPet
                 if (!_inPeekSession)
                 {
                     StopPatrol();
+                    if (_isPerchingOnAgy) ExitPerch();
                     _prePeekLeft = Left;
                     _prePeekTop = Top;
                     _inPeekSession = true;
                     _returningFromPeek = false;
                     _badgeBorder.Visibility = Visibility.Collapsed;
+                    SoundFx.Play(PetSoundKind.Peek);
                 }
 
                 double scale = _settings.Scale;
@@ -1442,45 +1558,53 @@ namespace HakimiPet
                 if (_hasAgyRect)
                 {
                     Rect agy = _cachedAgyRect;
-                    bool canTop = (agy.Top - wa.Top >= 68 * scale);
-                    bool canRight = (wa.Right - agy.Right >= 75 * scale);
-                    bool canLeft = (agy.Left - wa.Left >= 75 * scale);
+                    bool canTop = (agy.Top - wa.Top >= 95 * scale);
+                    bool canRight = (wa.Right - agy.Right >= 90 * scale);
+                    bool canLeft = (agy.Left - wa.Left >= 90 * scale);
 
                     // Pick available edge with mild randomness so it doesn't always stick to the exact same spot
                     if (canTop && (!canRight && !canLeft || _peekEdgeRoll < 65))
                     {
                         edge = PeekEdge.Top;
-                        double anchorX = agy.Left + agy.Width * _peekAnchorRatio - 140 * scale;
-                        targetLeft = Math.Max(wa.Left, Math.Min(wa.Right - Width, anchorX));
-                        targetTop = agy.Top - 224.0 * scale;
+                        double minAnchorLeft = agy.Left - 24.0 * scale;
+                        double maxAnchorLeft = Math.Max(minAnchorLeft, agy.Right - Width + 24.0 * scale);
+                        double desiredLeft = agy.Left + agy.Width * _peekAnchorRatio - 140.0 * scale;
+                        targetLeft = Math.Max(wa.Left, Math.Min(wa.Right - Width, Math.Max(minAnchorLeft, Math.Min(maxAnchorLeft, desiredLeft))));
+                        targetTop = agy.Top - 283.5 * scale;
                     }
                     else if (canRight && (!canLeft || _peekEdgeRoll < 85))
                     {
                         edge = PeekEdge.Right;
-                        targetLeft = agy.Right - 82.0 * scale;
-                        double ratioY = 0.18 + (_peekAnchorRatio - 0.24) * 0.7;
-                        targetTop = Math.Max(wa.Top, Math.Min(wa.Bottom - Height, agy.Top + agy.Height * ratioY));
+                        targetLeft = agy.Right - 28.0 * scale;
+                        double ratioY = 0.16 + (_peekAnchorRatio - 0.24) * 0.65;
+                        double minY = agy.Top - 42.0 * scale;
+                        double maxY = Math.Max(minY, agy.Bottom - 265.0 * scale);
+                        double desiredY = agy.Top + agy.Height * ratioY - 120.0 * scale;
+                        targetTop = Math.Max(wa.Top - 45.0 * scale, Math.Min(wa.Bottom - Height + 20.0 * scale, Math.Max(minY, Math.Min(maxY, desiredY))));
                     }
                     else if (canLeft)
                     {
                         edge = PeekEdge.Left;
-                        targetLeft = agy.Left - 198.0 * scale;
-                        double ratioY = 0.18 + (_peekAnchorRatio - 0.24) * 0.7;
-                        targetTop = Math.Max(wa.Top, Math.Min(wa.Bottom - Height, agy.Top + agy.Height * ratioY));
+                        targetLeft = agy.Left - 251.5 * scale;
+                        double ratioY = 0.16 + (_peekAnchorRatio - 0.24) * 0.65;
+                        double minY = agy.Top - 42.0 * scale;
+                        double maxY = Math.Max(minY, agy.Bottom - 265.0 * scale);
+                        double desiredY = agy.Top + agy.Height * ratioY - 120.0 * scale;
+                        targetTop = Math.Max(wa.Top - 45.0 * scale, Math.Min(wa.Bottom - Height + 20.0 * scale, Math.Max(minY, Math.Min(maxY, desiredY))));
                     }
                     else
                     {
                         // AGY is maximized: sneakily peek inward from the right edge of the screen!
                         edge = PeekEdge.Left;
-                        targetLeft = wa.Right - 198.0 * scale;
-                        double ratioY = 0.22 + (_peekAnchorRatio - 0.24) * 0.75;
+                        targetLeft = wa.Right - 251.5 * scale;
+                        double ratioY = 0.22 + (_peekAnchorRatio - 0.24) * 0.70;
                         targetTop = Math.Max(wa.Top + 40, Math.Min(wa.Bottom - Height - 20, wa.Top + wa.Height * ratioY));
                     }
                 }
                 else
                 {
                     edge = PeekEdge.Left;
-                    targetLeft = wa.Right - 198.0 * scale;
+                    targetLeft = wa.Right - 251.5 * scale;
                     targetTop = wa.Top + wa.Height * 0.30;
                 }
 
@@ -1538,50 +1662,209 @@ namespace HakimiPet
             Canvas.SetTop(_bubbleBorder, 6.0);
         }
 
+        private void TogglePerchOnAgy()
+        {
+            if (_isPerchingOnAgy)
+            {
+                ExitPerch();
+                Rect wa = SystemParameters.WorkArea;
+                Left = wa.Right - Width - 16;
+                Top = GetGroundTop(wa);
+                ShowSpeech("跳下来啦喵~", 2.4);
+                return;
+            }
+            Rect agy;
+            if (!TryGetAntigravityWindowRect(out agy))
+            {
+                if (_miPerchNow != null) _miPerchNow.IsChecked = false;
+                ShowSpeech("没找到展开的 Antigravity 窗口喵~", 2.8);
+                return;
+            }
+            ExitPeekImmediate();
+            StopPatrol();
+            _isAirborne = false;
+            _isPerchingOnAgy = true;
+            _perchAnchorRatio = 0.62 + _rng.NextDouble() * 0.16;
+            _pet.SetPerching(true);
+            if (_miPerchNow != null) _miPerchNow.IsChecked = true;
+            SoundFx.Play(PetSoundKind.Jump);
+            ShowSpeech("嘿咻！坐到 AGY 窗口顶上晃腿陪你干活喵~", 3.4);
+        }
+
+        private void ExitPerch()
+        {
+            if (!_isPerchingOnAgy) return;
+            _isPerchingOnAgy = false;
+            _pet.SetPerching(false);
+            if (_miPerchNow != null) _miPerchNow.IsChecked = false;
+            Canvas.SetTop(_bubbleBorder, 6.0);
+        }
+
+        private void UpdateAgyWindowPerch(DateTime now, PetMood mood, Rect wa)
+        {
+            if (!_isPerchingOnAgy) return;
+            if (_isDragging || _isAirborne || _inPeekSession || _chaseMouseMode)
+            {
+                ExitPerch();
+                return;
+            }
+            // Real-time 60Hz tracking so resizing/moving AGY keeps her locked onto the top border!
+            Rect r;
+            _hasAgyRect = TryGetAntigravityWindowRect(out r);
+            if (_hasAgyRect) _cachedAgyRect = r;
+            if (!_hasAgyRect)
+            {
+                ExitPerch();
+                return;
+            }
+            double scale = _settings.Scale;
+            Rect agy = _cachedAgyRect;
+            // Stay safely within AGY top border and avoid blocking top-right close/minimize buttons (~145px)
+            double minLeft = agy.Left + 20.0 * scale - 40.0 * scale;
+            double maxLeft = Math.Max(minLeft, agy.Right - 145.0 - 180.0 * scale);
+            double desiredLeft = agy.Left + agy.Width * _perchAnchorRatio - 140.0 * scale;
+            Left = Math.Max(wa.Left, Math.Min(wa.Right - Width, Math.Max(minLeft, Math.Min(maxLeft, desiredLeft))));
+
+            // Sitting hips/skirt in perch.png are at y=241.5 in window DIPs; ears top is at y=68.9 DIPs.
+            // Allow Top up to wa.Top - 64*scale so ears remain 100% on-screen while hips sit pixel-exact on agy.Top!
+            double exactSeatTop = agy.Top - 241.5 * scale;
+            double minVisibleTop = wa.Top - 64.0 * scale;
+            Top = Math.Max(minVisibleTop, Math.Min(wa.Bottom - Height, exactSeatTop));
+
+            double bubbleY = (Top < wa.Top) ? Math.Min(80.0, (wa.Top - Top) / scale + 6.0) : 6.0;
+            Canvas.SetTop(_bubbleBorder, bubbleY);
+        }
+
+        private void SetFocusPassThrough(bool enabled)
+        {
+            _focusPassThrough = enabled;
+            if (_miFocusMode != null) _miFocusMode.IsChecked = enabled;
+            if (_trayFocusItem != null) _trayFocusItem.Checked = enabled;
+            Opacity = enabled ? 0.48 : 1.0;
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                    if (enabled) exStyle |= WS_EX_TRANSPARENT;
+                    else exStyle &= ~WS_EX_TRANSPARENT;
+                    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
+                }
+            }
+            catch { }
+            if (enabled)
+            {
+                ShowSpeech("已开启专注防误触模式（半透明+穿透），右键托盘图标可关闭喵~", 4.2);
+            }
+            else
+            {
+                ShowSpeech("专注模式关闭，本喵回来陪你玩啦！", 2.8);
+            }
+        }
+
+        private void TogglePomodoro()
+        {
+            if (_pomodoroActive)
+            {
+                _pomodoroActive = false;
+                if (_miPomodoro != null) _miPomodoro.Header = "开始 25 分钟番茄钟";
+                UpdateStatusBadge(_latestSnapshot);
+                ShowSpeech("番茄钟已取消喵~", 2.4);
+            }
+            else
+            {
+                _pomodoroActive = true;
+                _pomodoroEndUtc = DateTime.UtcNow.AddMinutes(25);
+                if (_miPomodoro != null) _miPomodoro.Header = "取消当前番茄钟";
+                SoundFx.Play(PetSoundKind.Pat);
+                UpdateStatusBadge(_latestSnapshot);
+                ShowSpeech("25 分钟番茄钟启动！一起专注冲刺喵~", 3.4);
+            }
+        }
+
+        private void SetWaterReminderMinutes(int minutes)
+        {
+            _settings.WaterReminderMinutes = minutes;
+            _settings.Save();
+            _nextStretchReminderUtc = (minutes > 0) ? DateTime.UtcNow.AddMinutes(minutes) : DateTime.MaxValue;
+            ShowSpeech(minutes > 0
+                ? string.Format("好哒！每 {0} 分钟提醒主人喝水伸懒腰喵~", minutes)
+                : "已关闭喝水/伸懒腰定时提醒喵~", 3.0);
+        }
+
         private bool TryGetAntigravityWindowRect(out Rect dipRect)
         {
             dipRect = Rect.Empty;
             try
             {
-                Process[] procs = Process.GetProcessesByName("Antigravity");
-                System.Collections.Generic.HashSet<uint> agyPids = new System.Collections.Generic.HashSet<uint>();
-                for (int i = 0; i < procs.Length; i++)
-                {
-                    agyPids.Add((uint)procs[i].Id);
-                    procs[i].Dispose();
-                }
-                if (agyPids.Count == 0) return false;
-
-                IntPtr fgHwnd = GetForegroundWindow();
-                IntPtr bestHwnd = IntPtr.Zero;
+                DateTime now = DateTime.UtcNow;
                 RECT bestRect = new RECT();
-                long bestScore = -1;
+                bool gotRect = false;
 
-                EnumWindows(delegate(IntPtr h, IntPtr l)
+                // Fast path: 60Hz direct DWM query on cached HWND without EnumWindows overhead!
+                if (_trackedAgyHwnd != IntPtr.Zero && (now - _lastAgyEnumUtc).TotalMilliseconds < 500)
                 {
-                    if (!IsWindowVisible(h) || IsIconic(h)) return true;
-                    uint pid;
-                    GetWindowThreadProcessId(h, out pid);
-                    if (!agyPids.Contains(pid)) return true;
-
-                    RECT r;
-                    int hr = DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT)));
-                    if (hr != 0 && !GetWindowRect(h, out r)) return true;
-                    long w = r.Right - r.Left;
-                    long ht = r.Bottom - r.Top;
-                    if (w < 300 || ht < 200) return true;
-
-                    long score = w * ht + (h == fgHwnd ? 100000000L : 0L);
-                    if (score > bestScore)
+                    if (IsWindowVisible(_trackedAgyHwnd) && !IsIconic(_trackedAgyHwnd))
                     {
-                        bestScore = score;
-                        bestHwnd = h;
-                        bestRect = r;
+                        int hr = DwmGetWindowAttribute(_trackedAgyHwnd, 9, out bestRect, Marshal.SizeOf(typeof(RECT)));
+                        if (hr == 0 || GetWindowRect(_trackedAgyHwnd, out bestRect))
+                        {
+                            if ((bestRect.Right - bestRect.Left) >= 300 && (bestRect.Bottom - bestRect.Top) >= 200)
+                            {
+                                gotRect = true;
+                            }
+                        }
                     }
-                    return true;
-                }, IntPtr.Zero);
+                }
 
-                if (bestHwnd == IntPtr.Zero) return false;
+                if (!gotRect)
+                {
+                    _lastAgyEnumUtc = now;
+                    Process[] procs = Process.GetProcessesByName("Antigravity");
+                    System.Collections.Generic.HashSet<uint> agyPids = new System.Collections.Generic.HashSet<uint>();
+                    for (int i = 0; i < procs.Length; i++)
+                    {
+                        agyPids.Add((uint)procs[i].Id);
+                        procs[i].Dispose();
+                    }
+                    if (agyPids.Count == 0)
+                    {
+                        _trackedAgyHwnd = IntPtr.Zero;
+                        return false;
+                    }
+
+                    IntPtr fgHwnd = GetForegroundWindow();
+                    IntPtr bestHwnd = IntPtr.Zero;
+                    long bestScore = -1;
+
+                    EnumWindows(delegate(IntPtr h, IntPtr l)
+                    {
+                        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                        uint pid;
+                        GetWindowThreadProcessId(h, out pid);
+                        if (!agyPids.Contains(pid)) return true;
+
+                        RECT r;
+                        int hr = DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT)));
+                        if (hr != 0 && !GetWindowRect(h, out r)) return true;
+                        long w = r.Right - r.Left;
+                        long ht = r.Bottom - r.Top;
+                        if (w < 300 || ht < 200) return true;
+
+                        long score = w * ht + (h == fgHwnd ? 100000000L : 0L);
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestHwnd = h;
+                            bestRect = r;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+
+                    _trackedAgyHwnd = bestHwnd;
+                    if (bestHwnd == IntPtr.Zero) return false;
+                }
 
                 double scaleX = 1.0, scaleY = 1.0;
                 PresentationSource src = PresentationSource.FromVisual(this);
@@ -1717,8 +2000,18 @@ namespace HakimiPet
                     color = Color.FromRgb(150, 155, 180);
                     break;
                 default:
-                    label = "● 在线待机";
-                    color = Color.FromRgb(155, 232, 185);
+                    if (_pomodoroActive)
+                    {
+                        TimeSpan rem = _pomodoroEndUtc - DateTime.UtcNow;
+                        if (rem.TotalSeconds < 0) rem = TimeSpan.Zero;
+                        label = string.Format("● 番茄 {0:D2}:{1:D2}", (int)rem.TotalMinutes, rem.Seconds);
+                        color = Color.FromRgb(255, 168, 132);
+                    }
+                    else
+                    {
+                        label = "● 在线待机";
+                        color = Color.FromRgb(155, 232, 185);
+                    }
                     break;
             }
             _statusBadge.Text = label;

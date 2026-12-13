@@ -19,6 +19,10 @@ namespace HakimiPet
         public bool ExitWithAntigravity { get; set; }
         public bool PauseOnFullscreen { get; set; }
         public bool PeekOnWork { get; set; }
+        public bool PerchOnWindow { get; set; }
+        public bool SoundEnabled { get; set; }
+        public bool ShowAffectionAccessory { get; set; }
+        public int WaterReminderMinutes { get; set; }
         public int Affection { get; set; }
         public int TotalSnacksFed { get; set; }
         public string LastGreetingPeriod { get; set; }
@@ -36,6 +40,10 @@ namespace HakimiPet
             ExitWithAntigravity = true;
             PauseOnFullscreen = true;
             PeekOnWork = true;
+            PerchOnWindow = true;
+            SoundEnabled = true;
+            ShowAffectionAccessory = true;
+            WaterReminderMinutes = 50;
             Affection = 10;
             TotalSnacksFed = 0;
             LastGreetingPeriod = "";
@@ -59,6 +67,7 @@ namespace HakimiPet
                 if (loaded == null) return new PetSettings();
                 if (loaded.Scale < 0.6 || loaded.Scale > 1.6) loaded.Scale = 1.0;
                 if (loaded.Affection < 0) loaded.Affection = 10;
+                if (loaded.WaterReminderMinutes < 0 || loaded.WaterReminderMinutes > 240) loaded.WaterReminderMinutes = 50;
                 return loaded;
             }
             catch
