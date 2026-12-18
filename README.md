@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="docs/hero-banner.png" alt="Antigravity Hakimi Pet" width="100%" />
-</p>
-
 <h1 align="center">Antigravity Hakimi Pet 🐾（哈基米猫娘桌宠）</h1>
 
 <p align="center">
@@ -12,16 +8,21 @@
 </p>
 
 <p align="center">
-  零外部依赖的原生 C# WPF Windows 桌面宠物，与 <b>Google Antigravity</b> 进程及工作状态实时同步，内置 <b>31 张高清透明插画立绘</b> 与 <b>纯内存轻音效</b>。
+  零外部依赖的原生 C# WPF Windows 桌面宠物，与 <b>Google Antigravity</b> 进程及工作状态实时同步，内置 <b>31 张高清透明插画立绘</b> 与 <b>纯内存轻音效</b>。<br/>
+  <a href="https://github.com/VernalLin/antigravity-hakimi-pet/releases"><b>👉 前往 Releases 下载单文件 HakimiPet.exe（双击即玩）</b></a>
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Antigravity Hakimi Pet Live Demo" width="88%" />
+  <img src="docs/demo.gif" alt="Antigravity Hakimi Pet Live Demo" width="90%" />
 </p>
 
 ---
 
 ## 核心特性
+
+<p align="center">
+  <img src="docs/hero-banner.png" alt="Antigravity Hakimi Pet Overview" width="100%" />
+</p>
 
 ### 1. Antigravity 深度同步 + 专属边框探头 + 窗口顶栏趴窗
 - **低开销增量同步**：通过 `FileSystemWatcher` 增量监听本地日志 + 进程监控 + 可选 `ConversationService` API，实时区分 **思考中 / 敲代码 / 跑构建测试 / 生图渲染 / 查资料 / 影分身子任务 / 小报错皱眉 / 连续报错哈气 / 长任务完成强提醒 / 空闲打盹**。
