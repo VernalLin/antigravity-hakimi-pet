@@ -14,7 +14,10 @@ $spriteNames = @(
     "stretch.png","full.png",
     "walk_r1.png","walk_r2.png","walk_r3.png","walk_r4.png",
     "walk_l1.png","walk_l2.png","walk_l3.png","walk_l4.png",
-    "peek_top.png","peek_left.png","peek_right.png","perch.png"
+    "peek_top.png","peek_left.png","peek_right.png","perch.png",
+    "music.png","overload.png","gaming.png","note.png",
+    "sheet_idle_anim.png","sheet_coding_anim.png","sheet_sleepy_anim.png",
+    "sheet_happy_anim.png","sheet_dance_anim.png"
 )
 
 $resArgs = @()
@@ -45,6 +48,7 @@ $argsList = @(
 ) + $resArgs + @(
     (Join-Path $root "SettingsStore.cs"),
     (Join-Path $root "SoundFx.cs"),
+    (Join-Path $root "DesktopMonitor.cs"),
     (Join-Path $root "SyncEngine.cs"),
     (Join-Path $root "HakimiSpriteControl.cs"),
     (Join-Path $root "MainWindow.cs"),

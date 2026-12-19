@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -74,6 +75,7 @@ namespace HakimiPet
         private readonly ScaleTransform _rootScale;
         private readonly DispatcherTimer _animTimer;
         private readonly AntigravitySyncEngine _syncEngine;
+        private readonly DesktopMonitor _desktopMonitor;
         private readonly PetSettings _settings;
         private readonly Random _rng = new Random();
 
@@ -155,12 +157,23 @@ namespace HakimiPet
         private double _peekAnchorRatio = 0.72;
         private int _peekEdgeRoll = 0;
 
-        // Perch on AGY title bar, Focus click-through mode, Pomodoro timer
+        // Perch on AGY or ANY window title bar, Focus click-through mode, Pomodoro timer
         private bool _isPerchingOnAgy = false;
+        private IntPtr _perchCustomHwnd = IntPtr.Zero;
         private double _perchAnchorRatio = 0.78;
         private bool _focusPassThrough = false;
         private bool _pomodoroActive = false;
         private DateTime _pomodoroEndUtc = DateTime.MinValue;
+
+        // Desktop-wide sync state (audio beat, active app scene, hardware load, clipboard error radar)
+        private bool _isMusicGrooving = false;
+        private bool _wasInGamingScene = false;
+        private DateTime _lastHardwareAlertUtc = DateTime.MinValue;
+        private DateTime _lastVideoTeaseUtc = DateTime.MinValue;
+        private DateTime _lastCreativeCheerUtc = DateTime.MinValue;
+        private DateTime _lastLateNightCareUtc = DateTime.MinValue;
+        private string _lastClipboardHash = "";
+        private DateTime _lastClipboardAlertUtc = DateTime.MinValue;
 
         // Context menu items
         private MenuItem _miSyncInfo;
@@ -170,6 +183,11 @@ namespace HakimiPet
         private MenuItem _miPeekOnWork;
         private MenuItem _miPerchOnWindow;
         private MenuItem _miPerchNow;
+        private MenuItem _miPerchActiveNow;
+        private MenuItem _miMusicBeatSync;
+        private MenuItem _miDesktopAppSync;
+        private MenuItem _miHardwareAlert;
+        private MenuItem _miClipboardRadar;
         private MenuItem _miPomodoro;
         private MenuItem _miFocusMode;
         private MenuItem _miSoundEnabled;
@@ -179,6 +197,10 @@ namespace HakimiPet
         private MenuItem _miFullscreenHide;
         private MenuItem _miExitWithAgy;
         private Forms.ToolStripMenuItem _trayFocusItem;
+        private Forms.ToolStripMenuItem _traySoundItem;
+        private Forms.ToolStripMenuItem _trayPomodoroItem;
+        private int _lastCpuPct;
+        private int _lastRamPct;
 
         public MainWindow(string lsAddress, string csrfToken, string conversationId)
         {
@@ -197,6 +219,9 @@ namespace HakimiPet
             Topmost = _settings.Topmost;
             ShowInTaskbar = false;
             ResizeMode = ResizeMode.NoResize;
+            AllowDrop = true;
+            DragOver += OnWindowDragOver;
+            Drop += OnWindowDrop;
 
             Grid rootGrid = new Grid
             {
@@ -287,6 +312,7 @@ namespace HakimiPet
             _pet.SetAffectionVisual(GetAffectionLevel(), _settings.ShowAffectionAccessory);
             InitTrayIcon();
 
+            _desktopMonitor = new DesktopMonitor();
             _syncEngine = new AntigravitySyncEngine(lsAddress, csrfToken, conversationId);
             _syncEngine.SnapshotUpdated += OnSnapshotUpdated;
 
@@ -314,21 +340,125 @@ namespace HakimiPet
             return "夜深啦喵…忙完这阵记得早点休息哦~";
         }
 
+        private static void ApplyDarkStarryMenuTheme(ContextMenu menu)
+        {
+            try
+            {
+                string xaml =
+                    "<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                    "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>" +
+                    "<Style TargetType='ContextMenu'>" +
+                    "  <Setter Property='OverridesDefaultStyle' Value='True'/>" +
+                    "  <Setter Property='SnapsToDevicePixels' Value='True'/>" +
+                    "  <Setter Property='FontFamily' Value='Microsoft YaHei UI'/>" +
+                    "  <Setter Property='FontSize' Value='12.5'/>" +
+                    "  <Setter Property='Foreground' Value='#F4F3FF'/>" +
+                    "  <Setter Property='Template'>" +
+                    "    <Setter.Value>" +
+                    "      <ControlTemplate TargetType='ContextMenu'>" +
+                    "        <Border Background='#F2221E42' BorderBrush='#B8A6FF' BorderThickness='1.3' CornerRadius='12' Padding='5,6'>" +
+                    "          <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>" +
+                    "        </Border>" +
+                    "      </ControlTemplate>" +
+                    "    </Setter.Value>" +
+                    "  </Setter>" +
+                    "</Style>" +
+                    "<Style TargetType='Separator'>" +
+                    "  <Setter Property='Height' Value='1'/>" +
+                    "  <Setter Property='Margin' Value='8,4'/>" +
+                    "  <Setter Property='Template'>" +
+                    "    <Setter.Value>" +
+                    "      <ControlTemplate TargetType='Separator'>" +
+                    "        <Border Height='1' Background='#403872'/>" +
+                    "      </ControlTemplate>" +
+                    "    </Setter.Value>" +
+                    "  </Setter>" +
+                    "</Style>" +
+                    "<Style TargetType='MenuItem'>" +
+                    "  <Setter Property='OverridesDefaultStyle' Value='True'/>" +
+                    "  <Setter Property='Foreground' Value='#F4F3FF'/>" +
+                    "  <Setter Property='Padding' Value='8,5'/>" +
+                    "  <Setter Property='Template'>" +
+                    "    <Setter.Value>" +
+                    "      <ControlTemplate TargetType='MenuItem'>" +
+                    "        <Border x:Name='Bd' Background='Transparent' CornerRadius='7' Padding='8,5' Margin='1,1'>" +
+                    "          <Grid>" +
+                    "            <Grid.ColumnDefinitions>" +
+                    "              <ColumnDefinition Width='18'/>" +
+                    "              <ColumnDefinition Width='*'/>" +
+                    "              <ColumnDefinition Width='16'/>" +
+                    "            </Grid.ColumnDefinitions>" +
+                    "            <TextBlock x:Name='Chk' Grid.Column='0' Text='✓' Foreground='#C6A8FF' FontWeight='Bold' VerticalAlignment='Center' Visibility='Collapsed'/>" +
+                    "            <ContentPresenter Grid.Column='1' ContentSource='Header' RecognizesAccessKey='True' VerticalAlignment='Center'/>" +
+                    "            <TextBlock x:Name='Arr' Grid.Column='2' Text='›' Foreground='#B0A8DD' FontSize='14' HorizontalAlignment='Right' VerticalAlignment='Center' Visibility='Collapsed'/>" +
+                    "            <Popup x:Name='PART_Popup' Placement='Right' HorizontalOffset='2' IsOpen='{TemplateBinding IsSubmenuOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>" +
+                    "              <Border Background='#F2221E42' BorderBrush='#B8A6FF' BorderThickness='1.3' CornerRadius='12' Padding='5,6'>" +
+                    "                <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>" +
+                    "              </Border>" +
+                    "            </Popup>" +
+                    "          </Grid>" +
+                    "        </Border>" +
+                    "        <ControlTemplate.Triggers>" +
+                    "          <Trigger Property='IsChecked' Value='True'><Setter TargetName='Chk' Property='Visibility' Value='Visible'/></Trigger>" +
+                    "          <Trigger Property='HasItems' Value='True'><Setter TargetName='Arr' Property='Visibility' Value='Visible'/></Trigger>" +
+                    "          <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='Bd' Property='Background' Value='#4A3E84'/></Trigger>" +
+                    "          <Trigger Property='IsEnabled' Value='False'><Setter Property='Foreground' Value='#9E97C8'/></Trigger>" +
+                    "        </ControlTemplate.Triggers>" +
+                    "      </ControlTemplate>" +
+                    "    </Setter.Value>" +
+                    "  </Setter>" +
+                    "</Style>" +
+                    "</ResourceDictionary>";
+                ResourceDictionary rd = (ResourceDictionary)XamlReader.Parse(xaml);
+                menu.Resources.MergedDictionaries.Add(rd);
+            }
+            catch { }
+        }
+
         private void BuildContextMenu()
         {
             ContextMenu menu = new ContextMenu();
+            ApplyDarkStarryMenuTheme(menu);
 
-            // 1. Top read-only status
+            // 1. Compact 2-line live status header
             _miAffectionInfo = new MenuItem { Header = "", IsEnabled = false };
             menu.Items.Add(_miAffectionInfo);
 
-            _miSyncInfo = new MenuItem { Header = "同步状态: 初始化中...", IsEnabled = false };
+            _miSyncInfo = new MenuItem { Header = "同步: 初始化中... | CPU 0% | 内存 0%", IsEnabled = false };
             menu.Items.Add(_miSyncInfo);
 
             menu.Items.Add(new Separator());
 
-            // 2. Play with Hakimi
-            MenuItem miPlay = new MenuItem { Header = "和猫猫玩" };
+            // 2. Top-level 1-click quick actions (most frequently used!)
+            MenuItem miQuickDance = new MenuItem { Header = "来一段真实热舞！(28帧丝滑动画)" };
+            miQuickDance.Click += delegate
+            {
+                WakeIfSleeping();
+                StopPatrol();
+                if (_isPerchingOnAgy) ExitPerch();
+                _pet.TriggerDanceShow(8.5);
+                SoundFx.Play(PetSoundKind.LevelUp);
+                ChangeAffection(2, false, true);
+                ShowSpeech("♪ 哈基米猫猫热舞时间！动次打次动次打次~ (♥+2)", 5.5);
+            };
+            menu.Items.Add(miQuickDance);
+
+            _miPerchActiveNow = new MenuItem { Header = "趴在当前活跃窗口顶部 (任意应用)", IsCheckable = true, IsChecked = false };
+            _miPerchActiveNow.Click += delegate { TogglePerchOnActiveWindow(); };
+            menu.Items.Add(_miPerchActiveNow);
+
+            _miFocusMode = new MenuItem { Header = "专注防误触模式 (半透明+鼠标穿透)", IsCheckable = true, IsChecked = false };
+            _miFocusMode.Click += delegate { SetFocusPassThrough(_miFocusMode.IsChecked); };
+            menu.Items.Add(_miFocusMode);
+
+            _miPomodoro = new MenuItem { Header = "开始 25 分钟番茄钟" };
+            _miPomodoro.Click += delegate { TogglePomodoro(); };
+            menu.Items.Add(_miPomodoro);
+
+            menu.Items.Add(new Separator());
+
+            // 3. Group 1: Play & Performances
+            MenuItem miPlay = new MenuItem { Header = "互动与表演" };
 
             MenuItem miPet = new MenuItem { Header = "摸摸头 (顺毛)" };
             miPet.Click += delegate { DoHeadPat(false); };
@@ -355,7 +485,7 @@ namespace HakimiPet
             };
             miPlay.Items.Add(_miChaseMode);
 
-            MenuItem miHiss = new MenuItem { Header = "戳一下惹她哈气 (💔-2)" };
+            MenuItem miHiss = new MenuItem { Header = "戳一下惹她哈气 (-2好感)" };
             miHiss.Click += delegate
             {
                 ChangeAffection(-2, false, true);
@@ -365,7 +495,7 @@ namespace HakimiPet
 
             miPlay.Items.Add(new Separator());
 
-            MenuItem miDemo = new MenuItem { Header = "表情演示" };
+            MenuItem miDemo = new MenuItem { Header = "动作预览" };
             AddDemoItem(miDemo, "从 AGY 边框探头偷瞄", delegate
             {
                 _peekAnchorRatio = 0.24 + _rng.NextDouble() * 0.54;
@@ -374,21 +504,28 @@ namespace HakimiPet
                 _demoPeekUntilUtc = DateTime.UtcNow.AddSeconds(7.5);
                 ShowSpeech("嘘…偷偷从边框后面探头看主人喵~", 4.0);
             });
+            AddDemoItem(miDemo, "狂敲发光水晶键盘", delegate { _manualMood = PetMood.Coding; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(6.0); ShowSpeech("啪嗒啪嗒！全速敲代码中喵~", 4.5); });
+            AddDemoItem(miDemo, "蜷起来打盹吐睡泡", delegate { _manualMood = PetMood.Sleepy; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(8.0); ShowSpeech("呼呼…先眯一会儿，摸我就醒哦 Zzz", 4.5); });
+            AddDemoItem(miDemo, "掏放大镜找 Bug", delegate { _manualMood = PetMood.Searching; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(5.0); ShowSpeech("让我用四角星放大镜瞧瞧喵~", 4.5); });
             AddDemoItem(miDemo, "害羞捂脸", delegate { _pet.TriggerShyPoke(); ShowSpeech("唔姆…别一直盯着本喵看啦…", 3.0); });
             AddDemoItem(miDemo, "伸懒腰打哈欠", delegate { _pet.TriggerStretchWake(); ShowSpeech("哈啊——伸个大懒腰喵~", 3.0); });
-            AddDemoItem(miDemo, "敲键盘写代码", delegate { _manualMood = PetMood.Coding; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(5.0); ShowSpeech("啪嗒啪嗒！全速敲代码中喵~", 4.5); });
-            AddDemoItem(miDemo, "掏放大镜找 Bug", delegate { _manualMood = PetMood.Searching; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(5.0); ShowSpeech("让我用四角星放大镜瞧瞧喵~", 4.5); });
-            AddDemoItem(miDemo, "蜷起来打个盹", delegate { _manualMood = PetMood.Sleepy; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(8.0); ShowSpeech("呼呼…先眯一会儿，摸我就醒哦 Zzz", 4.5); });
+            AddDemoItem(miDemo, "CPU 飙高冒汗扇风", delegate { _pet.TriggerOverloadAlert(); ShowSpeech("哇呀主机好烫！CPU 在疯狂轰鸣喵！", 4.0); });
+            AddDemoItem(miDemo, "拿手柄陪玩游戏", delegate { _pet.TriggerGamingCheer(); ShowSpeech("手柄就位！带本喵一起上分喵~", 4.0); });
+            AddDemoItem(miDemo, "抱小纸条收便签", delegate { _pet.TriggerHoldNote(); ShowSpeech("把文件或文字直接拖到本喵身上就能收好哦~", 4.0); });
             miPlay.Items.Add(miDemo);
 
             menu.Items.Add(miPlay);
 
-            // 3. Antigravity Sync
-            MenuItem miAgy = new MenuItem { Header = "Antigravity 联动" };
+            // 4. Group 2: Unified AGY + System-Wide Sync & Sensing
+            MenuItem miSync = new MenuItem { Header = "联动与感知" };
 
             MenuItem miFocusAgy = new MenuItem { Header = "切回 Antigravity 窗口" };
             miFocusAgy.Click += delegate { FocusAntigravityWindow(); };
-            miAgy.Items.Add(miFocusAgy);
+            miSync.Items.Add(miFocusAgy);
+
+            _miPerchNow = new MenuItem { Header = "趴在 AGY 窗口顶部", IsCheckable = true, IsChecked = false };
+            _miPerchNow.Click += delegate { TogglePerchOnAgy(); };
+            miSync.Items.Add(_miPerchNow);
 
             _miPeekOnWork = new MenuItem { Header = "干活时随机从 AGY 边框探头", IsCheckable = true, IsChecked = _settings.PeekOnWork };
             _miPeekOnWork.Click += delegate
@@ -397,11 +534,7 @@ namespace HakimiPet
                 if (!_settings.PeekOnWork) ExitPeekImmediate();
                 _settings.Save();
             };
-            miAgy.Items.Add(_miPeekOnWork);
-
-            _miPerchNow = new MenuItem { Header = "趴在 AGY 窗口顶部", IsCheckable = true, IsChecked = false };
-            _miPerchNow.Click += delegate { TogglePerchOnAgy(); };
-            miAgy.Items.Add(_miPerchNow);
+            miSync.Items.Add(_miPeekOnWork);
 
             _miPerchOnWindow = new MenuItem { Header = "待机时允许偶尔趴在 AGY 顶部", IsCheckable = true, IsChecked = _settings.PerchOnWindow };
             _miPerchOnWindow.Click += delegate
@@ -410,7 +543,47 @@ namespace HakimiPet
                 if (!_settings.PerchOnWindow) ExitPerch();
                 _settings.Save();
             };
-            miAgy.Items.Add(_miPerchOnWindow);
+            miSync.Items.Add(_miPerchOnWindow);
+
+            miSync.Items.Add(new Separator());
+
+            _miMusicBeatSync = new MenuItem { Header = "听歌节拍热舞 (系统音频同步)", IsCheckable = true, IsChecked = _settings.MusicBeatSync };
+            _miMusicBeatSync.Click += delegate
+            {
+                _settings.MusicBeatSync = _miMusicBeatSync.IsChecked;
+                if (!_settings.MusicBeatSync) { _isMusicGrooving = false; _pet.SetMusicBeat(false, 0f); UpdateStatusBadge(_latestSnapshot); }
+                _settings.Save();
+            };
+            miSync.Items.Add(_miMusicBeatSync);
+
+            _miDesktopAppSync = new MenuItem { Header = "全应用感知 (游戏/视频/创作/护肝)", IsCheckable = true, IsChecked = _settings.DesktopAppSync };
+            _miDesktopAppSync.Click += delegate
+            {
+                _settings.DesktopAppSync = _miDesktopAppSync.IsChecked;
+                _settings.Save();
+            };
+            miSync.Items.Add(_miDesktopAppSync);
+
+            _miHardwareAlert = new MenuItem { Header = "CPU / 内存高负载感应", IsCheckable = true, IsChecked = _settings.HardwareLoadAlert };
+            _miHardwareAlert.Click += delegate
+            {
+                _settings.HardwareLoadAlert = _miHardwareAlert.IsChecked;
+                _settings.Save();
+            };
+            miSync.Items.Add(_miHardwareAlert);
+
+            _miClipboardRadar = new MenuItem { Header = "剪贴板报错雷达 (仅本地检测)", IsCheckable = true, IsChecked = _settings.ClipboardErrorRadar };
+            _miClipboardRadar.Click += delegate
+            {
+                _settings.ClipboardErrorRadar = _miClipboardRadar.IsChecked;
+                _settings.Save();
+                ShowSpeech(_settings.ClipboardErrorRadar
+                    ? "报错雷达已开启（仅本地检测，不联网不落盘）喵~"
+                    : "剪贴板报错雷达已关闭喵~", 3.2);
+            };
+            miSync.Items.Add(_miClipboardRadar);
+
+            miSync.Items.Add(new Separator());
 
             _miExitWithAgy = new MenuItem { Header = "随 Antigravity 关闭自动退出", IsCheckable = true, IsChecked = _settings.ExitWithAntigravity };
             _miExitWithAgy.Click += delegate
@@ -418,16 +591,19 @@ namespace HakimiPet
                 _settings.ExitWithAntigravity = _miExitWithAgy.IsChecked;
                 _settings.Save();
             };
-            miAgy.Items.Add(_miExitWithAgy);
+            miSync.Items.Add(_miExitWithAgy);
 
-            menu.Items.Add(miAgy);
+            menu.Items.Add(miSync);
 
-            // 3.5 Utility Helper (Pomodoro / Water Reminder / Focus Mode)
+            // 5. Group 3: Utility Helpers
             MenuItem miTools = new MenuItem { Header = "实用小助手" };
 
-            _miPomodoro = new MenuItem { Header = "开始 25 分钟番茄钟" };
-            _miPomodoro.Click += delegate { TogglePomodoro(); };
-            miTools.Items.Add(_miPomodoro);
+            MenuItem miPomoPick = new MenuItem { Header = "番茄钟定时" };
+            AddDemoItem(miPomoPick, "15 分钟短冲刺", delegate { StartPomodoroMinutes(15); });
+            AddDemoItem(miPomoPick, "25 分钟标准番茄钟", delegate { StartPomodoroMinutes(25); });
+            AddDemoItem(miPomoPick, "45 分钟深度专注", delegate { StartPomodoroMinutes(45); });
+            AddDemoItem(miPomoPick, "取消当前番茄钟", delegate { CancelPomodoro(); });
+            miTools.Items.Add(miPomoPick);
 
             MenuItem miWater = new MenuItem { Header = "喝水/伸懒腰提醒间隔" };
             AddDemoItem(miWater, "关闭提醒", delegate { SetWaterReminderMinutes(0); });
@@ -436,13 +612,37 @@ namespace HakimiPet
             AddDemoItem(miWater, "每 60 分钟", delegate { SetWaterReminderMinutes(60); });
             miTools.Items.Add(miWater);
 
-            _miFocusMode = new MenuItem { Header = "专注防误触模式 (半透明+鼠标穿透)", IsCheckable = true, IsChecked = false };
-            _miFocusMode.Click += delegate { SetFocusPassThrough(_miFocusMode.IsChecked); };
-            miTools.Items.Add(_miFocusMode);
+            miTools.Items.Add(new Separator());
+
+            MenuItem miMemo = new MenuItem { Header = "查看/复制随身小便签" };
+            miMemo.Click += delegate
+            {
+                if (string.IsNullOrEmpty(_settings.SavedMemo))
+                {
+                    ShowSpeech("随身小便签还是空的~ 把文字或网址直接拖到本喵身上就行！", 3.8);
+                }
+                else
+                {
+                    try { Clipboard.SetText(_settings.SavedMemo); } catch { }
+                    _pet.TriggerHoldNote();
+                    string preview = _settings.SavedMemo.Length > 34 ? (_settings.SavedMemo.Substring(0, 34) + "…") : _settings.SavedMemo;
+                    ShowSpeech("已复制小便签：「" + preview + "」", 4.5);
+                }
+            };
+            miTools.Items.Add(miMemo);
+
+            MenuItem miClearMemo = new MenuItem { Header = "清空随身小便签" };
+            miClearMemo.Click += delegate
+            {
+                _settings.SavedMemo = "";
+                _settings.Save();
+                ShowSpeech("小便签已经清空啦喵~", 2.5);
+            };
+            miTools.Items.Add(miClearMemo);
 
             menu.Items.Add(miTools);
 
-            // 4. Appearance & Preferences
+            // 6. Group 4: Appearance & Preferences
             MenuItem miPrefs = new MenuItem { Header = "外观与偏好" };
 
             MenuItem miScale = new MenuItem { Header = "桌宠大小" };
@@ -454,10 +654,7 @@ namespace HakimiPet
             _miSoundEnabled = new MenuItem { Header = "开启轻音效", IsCheckable = true, IsChecked = _settings.SoundEnabled };
             _miSoundEnabled.Click += delegate
             {
-                _settings.SoundEnabled = _miSoundEnabled.IsChecked;
-                SoundFx.Enabled = _settings.SoundEnabled;
-                _settings.Save();
-                if (_settings.SoundEnabled) SoundFx.Play(PetSoundKind.Pat);
+                SetSoundEnabled(_miSoundEnabled.IsChecked);
             };
             miPrefs.Items.Add(_miSoundEnabled);
 
@@ -512,6 +709,7 @@ namespace HakimiPet
             miResetPos.Click += delegate
             {
                 ExitPeekImmediate();
+                ExitPerch();
                 StopPatrol();
                 _isAirborne = false;
                 Rect wa = SystemParameters.WorkArea;
@@ -531,6 +729,16 @@ namespace HakimiPet
             menu.Items.Add(miExit);
 
             ContextMenu = menu;
+        }
+
+        private void SetSoundEnabled(bool enabled)
+        {
+            _settings.SoundEnabled = enabled;
+            SoundFx.Enabled = enabled;
+            if (_miSoundEnabled != null) _miSoundEnabled.IsChecked = enabled;
+            if (_traySoundItem != null) _traySoundItem.Checked = enabled;
+            _settings.Save();
+            if (enabled) SoundFx.Play(PetSoundKind.Pat);
         }
 
         private static void AddDemoItem(MenuItem parent, string title, Action onClick)
@@ -572,6 +780,19 @@ namespace HakimiPet
             {
                 Dispatcher.BeginInvoke(new Action(delegate { FocusAntigravityWindow(); }));
             });
+            _trayPomodoroItem = new Forms.ToolStripMenuItem("开始 25 分钟番茄钟");
+            _trayPomodoroItem.Click += delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { TogglePomodoro(); }));
+            };
+            cms.Items.Add(_trayPomodoroItem);
+            _traySoundItem = new Forms.ToolStripMenuItem("开启轻音效");
+            _traySoundItem.Checked = _settings.SoundEnabled;
+            _traySoundItem.Click += delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { SetSoundEnabled(!_settings.SoundEnabled); }));
+            };
+            cms.Items.Add(_traySoundItem);
             _trayFocusItem = new Forms.ToolStripMenuItem("专注防误触模式 (鼠标穿透)");
             _trayFocusItem.CheckOnClick = false;
             _trayFocusItem.Click += delegate
@@ -1257,15 +1478,18 @@ namespace HakimiPet
                 }
 
                 UpdateStatusBadge(snap);
-                if (_miSyncInfo != null)
-                {
-                    _miSyncInfo.Header = string.Format(
-                        "同步: {0} | 进程:{1} | 状态:{2}",
-                        snap.SyncSource,
-                        snap.AntigravityRunning ? "在线" : "离线",
-                        snap.RunState);
-                }
+                UpdateSyncHeaderText();
             }));
+        }
+
+        private void UpdateSyncHeaderText()
+        {
+            if (_miSyncInfo == null) return;
+            _miSyncInfo.Header = string.Format(
+                "AGY:{0} | CPU {1}% | 内存 {2}%",
+                _latestSnapshot.AntigravityRunning ? "在线" : "离线",
+                _lastCpuPct,
+                _lastRamPct);
         }
 
         private void OnAnimationTick(object sender, EventArgs e)
@@ -1286,12 +1510,14 @@ namespace HakimiPet
                     UpdateAffectionMenuText();
                 }
                 CheckFullscreenGame();
+                SampleDesktopWideSync(now);
                 if (_pomodoroActive)
                 {
                     if (now >= _pomodoroEndUtc)
                     {
                         _pomodoroActive = false;
                         if (_miPomodoro != null) _miPomodoro.Header = "开始 25 分钟番茄钟";
+                        if (_trayPomodoroItem != null) _trayPomodoroItem.Text = "开始 25 分钟番茄钟";
                         SoundFx.Play(PetSoundKind.Reminder);
                         _pet.TriggerSpinJump();
                         ShowSpeech("叮咚！25 分钟番茄钟结束啦，休息 5 分钟喝口水喵~", 6.5);
@@ -1370,6 +1596,25 @@ namespace HakimiPet
             if (effectiveMood == PetMood.Sleepy && now < _wokeFromSleepUntilUtc)
             {
                 effectiveMood = PetMood.Idle;
+            }
+
+            // Real-time 60Hz system audio beat groove when AGY is idle!
+            if (_settings.MusicBeatSync && effectiveMood == PetMood.Idle && !_inPeekSession && !_isPerchingOnAgy && !_isDragging && !_isAirborne)
+            {
+                bool musicNow;
+                float peak = _desktopMonitor.SampleAudioPeak(out musicNow);
+                _pet.SetMusicBeat(musicNow, peak);
+                if (musicNow != _isMusicGrooving)
+                {
+                    _isMusicGrooving = musicNow;
+                    UpdateStatusBadge(_latestSnapshot);
+                }
+            }
+            else if (_isMusicGrooving)
+            {
+                _isMusicGrooving = false;
+                _pet.SetMusicBeat(false, 0f);
+                UpdateStatusBadge(_latestSnapshot);
             }
 
             // Peek sneakily from behind Antigravity window border while working!
@@ -1664,7 +1909,7 @@ namespace HakimiPet
 
         private void TogglePerchOnAgy()
         {
-            if (_isPerchingOnAgy)
+            if (_isPerchingOnAgy && _perchCustomHwnd == IntPtr.Zero)
             {
                 ExitPerch();
                 Rect wa = SystemParameters.WorkArea;
@@ -1683,20 +1928,57 @@ namespace HakimiPet
             ExitPeekImmediate();
             StopPatrol();
             _isAirborne = false;
+            _perchCustomHwnd = IntPtr.Zero;
             _isPerchingOnAgy = true;
             _perchAnchorRatio = 0.62 + _rng.NextDouble() * 0.16;
             _pet.SetPerching(true);
             if (_miPerchNow != null) _miPerchNow.IsChecked = true;
+            if (_miPerchActiveNow != null) _miPerchActiveNow.IsChecked = false;
             SoundFx.Play(PetSoundKind.Jump);
             ShowSpeech("嘿咻！坐到 AGY 窗口顶上晃腿陪你干活喵~", 3.4);
+        }
+
+        private void TogglePerchOnActiveWindow()
+        {
+            if (_isPerchingOnAgy && _perchCustomHwnd != IntPtr.Zero)
+            {
+                ExitPerch();
+                Rect wa = SystemParameters.WorkArea;
+                Left = wa.Right - Width - 16;
+                Top = GetGroundTop(wa);
+                ShowSpeech("从窗口顶上跳下来啦喵~", 2.4);
+                return;
+            }
+            IntPtr target = _desktopMonitor.LastExternalHwnd;
+            Rect winRect;
+            if (target == IntPtr.Zero || !TryGetWindowRectDip(target, out winRect))
+            {
+                if (_miPerchActiveNow != null) _miPerchActiveNow.IsChecked = false;
+                ShowSpeech("先点一下你想让本喵趴上去的窗口，再点这里喵~", 3.4);
+                return;
+            }
+            ExitPeekImmediate();
+            StopPatrol();
+            _isAirborne = false;
+            _perchCustomHwnd = target;
+            _isPerchingOnAgy = true;
+            _perchAnchorRatio = 0.62 + _rng.NextDouble() * 0.16;
+            _pet.SetPerching(true);
+            if (_miPerchActiveNow != null) _miPerchActiveNow.IsChecked = true;
+            if (_miPerchNow != null) _miPerchNow.IsChecked = false;
+            SoundFx.Play(PetSoundKind.Jump);
+            string app = string.IsNullOrEmpty(_desktopMonitor.LastExternalApp) ? "当前窗口" : _desktopMonitor.LastExternalApp;
+            ShowSpeech("嘿咻！坐到「" + app + "」顶上陪你啦喵~", 3.4);
         }
 
         private void ExitPerch()
         {
             if (!_isPerchingOnAgy) return;
             _isPerchingOnAgy = false;
+            _perchCustomHwnd = IntPtr.Zero;
             _pet.SetPerching(false);
             if (_miPerchNow != null) _miPerchNow.IsChecked = false;
+            if (_miPerchActiveNow != null) _miPerchActiveNow.IsChecked = false;
             Canvas.SetTop(_bubbleBorder, 6.0);
         }
 
@@ -1708,31 +1990,240 @@ namespace HakimiPet
                 ExitPerch();
                 return;
             }
-            // Real-time 60Hz tracking so resizing/moving AGY keeps her locked onto the top border!
+            // Real-time 60Hz tracking on either AGY or ANY chosen active desktop window!
             Rect r;
-            _hasAgyRect = TryGetAntigravityWindowRect(out r);
-            if (_hasAgyRect) _cachedAgyRect = r;
-            if (!_hasAgyRect)
+            bool ok = (_perchCustomHwnd != IntPtr.Zero)
+                ? TryGetWindowRectDip(_perchCustomHwnd, out r)
+                : TryGetAntigravityWindowRect(out r);
+            if (!ok)
             {
                 ExitPerch();
                 return;
             }
             double scale = _settings.Scale;
-            Rect agy = _cachedAgyRect;
-            // Stay safely within AGY top border and avoid blocking top-right close/minimize buttons (~145px)
-            double minLeft = agy.Left + 20.0 * scale - 40.0 * scale;
-            double maxLeft = Math.Max(minLeft, agy.Right - 145.0 - 180.0 * scale);
-            double desiredLeft = agy.Left + agy.Width * _perchAnchorRatio - 140.0 * scale;
+            Rect targetRect = r;
+            // Stay safely within window top border and avoid blocking top-right close/minimize buttons (~145px)
+            double minLeft = targetRect.Left + 20.0 * scale - 40.0 * scale;
+            double maxLeft = Math.Max(minLeft, targetRect.Right - 145.0 - 180.0 * scale);
+            double desiredLeft = targetRect.Left + targetRect.Width * _perchAnchorRatio - 140.0 * scale;
             Left = Math.Max(wa.Left, Math.Min(wa.Right - Width, Math.Max(minLeft, Math.Min(maxLeft, desiredLeft))));
 
             // Sitting hips/skirt in perch.png are at y=241.5 in window DIPs; ears top is at y=68.9 DIPs.
-            // Allow Top up to wa.Top - 64*scale so ears remain 100% on-screen while hips sit pixel-exact on agy.Top!
-            double exactSeatTop = agy.Top - 241.5 * scale;
+            double exactSeatTop = targetRect.Top - 241.5 * scale;
             double minVisibleTop = wa.Top - 64.0 * scale;
             Top = Math.Max(minVisibleTop, Math.Min(wa.Bottom - Height, exactSeatTop));
 
             double bubbleY = (Top < wa.Top) ? Math.Min(80.0, (wa.Top - Top) / scale + 6.0) : 6.0;
             Canvas.SetTop(_bubbleBorder, bubbleY);
+        }
+
+        private bool TryGetWindowRectDip(IntPtr h, out Rect dipRect)
+        {
+            dipRect = Rect.Empty;
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                if (!IsWindowVisible(h) || IsIconic(h)) return false;
+                RECT r;
+                int hr = DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT)));
+                if (hr != 0 && !GetWindowRect(h, out r)) return false;
+                if ((r.Right - r.Left) < 260 || (r.Bottom - r.Top) < 160) return false;
+
+                double scaleX = 1.0, scaleY = 1.0;
+                PresentationSource src = PresentationSource.FromVisual(this);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    Matrix m = src.CompositionTarget.TransformFromDevice;
+                    scaleX = m.M11;
+                    scaleY = m.M22;
+                }
+                dipRect = new Rect(
+                    r.Left * scaleX,
+                    r.Top * scaleY,
+                    (r.Right - r.Left) * scaleX,
+                    (r.Bottom - r.Top) * scaleY);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void SampleDesktopWideSync(DateTime now)
+        {
+            DesktopContextSnapshot dctx = _desktopMonitor.SampleSlowContext();
+            _lastCpuPct = dctx.CpuPercent;
+            _lastRamPct = dctx.RamPercent;
+            UpdateSyncHeaderText();
+
+            bool agyIdle = (_latestSnapshot.Mood == PetMood.Idle || _latestSnapshot.Mood == PetMood.Sleepy || _latestSnapshot.Mood == PetMood.Offline);
+
+            // 1. CPU / RAM High Load Alert
+            if (_settings.HardwareLoadAlert && Visibility == Visibility.Visible && !_isDragging &&
+                (dctx.IsCpuHigh || dctx.IsRamHigh) && (now - _lastHardwareAlertUtc).TotalSeconds > 50.0)
+            {
+                _lastHardwareAlertUtc = now;
+                _pet.TriggerOverloadAlert();
+                SoundFx.Play(PetSoundKind.Reminder);
+                if (dctx.IsCpuHigh)
+                {
+                    ShowSpeech(string.Format("主机在全力轰鸣！CPU 冲到 {0}% 啦，本喵给你扇风降温喵！", dctx.CpuPercent), 4.8);
+                }
+                else
+                {
+                    ShowSpeech(string.Format("内存已经占用 {0}% 啦，要不要关掉几个不用的标签页喵？", dctx.RamPercent), 4.8);
+                }
+            }
+
+            // 2. Active Window App Context (Gaming return / Video teasing / Creative cheering / Late-night care)
+            if (_settings.DesktopAppSync)
+            {
+                if (dctx.Scene == DesktopScene.Gaming)
+                {
+                    _wasInGamingScene = true;
+                }
+                else if (_wasInGamingScene && Visibility == Visibility.Visible && !_hiddenForFullscreen)
+                {
+                    _wasInGamingScene = false;
+                    _pet.TriggerGamingCheer();
+                    SoundFx.Play(PetSoundKind.Jump);
+                    ShowSpeech("刚打完游戏回来啦！这把战绩怎么样，顺利撤离/上分没喵？", 5.0);
+                }
+                else if (agyIdle && Visibility == Visibility.Visible && !_isDragging)
+                {
+                    if (dctx.Scene == DesktopScene.VideoBrowsing && (now - _lastVideoTeaseUtc).TotalSeconds > 110.0)
+                    {
+                        _lastVideoTeaseUtc = now;
+                        _pet.TriggerCuriousLook();
+                        ShowSpeech("抓到主人摸鱼看视频啦~ 本喵也凑过来一起看喵！", 4.0);
+                    }
+                    else if (dctx.Scene == DesktopScene.Creative && (now - _lastCreativeCheerUtc).TotalSeconds > 140.0)
+                    {
+                        _lastCreativeCheerUtc = now;
+                        ShowSpeech("创作模式启动！本喵乖乖在旁边给大师加油喵~", 3.8);
+                    }
+                }
+
+                // Late-night health care (00:00 - 05:00)
+                int hour = DateTime.Now.Hour;
+                if (hour >= 0 && hour < 5 && Visibility == Visibility.Visible && (now - _lastLateNightCareUtc).TotalMinutes >= 45.0)
+                {
+                    _lastLateNightCareUtc = now;
+                    ShowSpeech("已经深夜啦喵…忙完这阵早点去睡觉护肝哦~", 5.0);
+                }
+            }
+
+            // 3. Optional Local-Only Clipboard Error Radar (OFF by default)
+            if (_settings.ClipboardErrorRadar && Visibility == Visibility.Visible && (now - _lastClipboardAlertUtc).TotalSeconds > 15.0)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string txt = Clipboard.GetText();
+                        if (!string.IsNullOrEmpty(txt) && txt.Length <= 8000)
+                        {
+                            string sig = txt.Length + ":" + (txt.Length > 48 ? txt.Substring(0, 48) : txt);
+                            if (sig != _lastClipboardHash)
+                            {
+                                _lastClipboardHash = sig;
+                                bool looksLikeError =
+                                    txt.IndexOf("Traceback (most recent call last)", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("Exception:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("Unhandled", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("TypeError:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("SyntaxError:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("NullReferenceException", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    txt.IndexOf("fatal:", StringComparison.OrdinalIgnoreCase) >= 0;
+                                if (looksLikeError)
+                                {
+                                    _lastClipboardAlertUtc = now;
+                                    _pet.TriggerOverloadAlert();
+                                    SoundFx.Play(PetSoundKind.Peek);
+                                    ShowSpeech("嗅到报错日志的味道！点本喵切回 Antigravity 一起修 Bug 喵~", 5.2);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private void OnWindowDragOver(object sender, DragEventArgs e)
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText))
+            {
+                e.Effects = DragDropEffects.Copy;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
+            e.Handled = true;
+        }
+
+        private void OnWindowDrop(object sender, DragEventArgs e)
+        {
+            try
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0)
+                    {
+                        string path = files[0];
+                        FileInfo fi = new FileInfo(path);
+                        if (fi.Exists)
+                        {
+                            try { Clipboard.SetText(path); } catch { }
+                            string ext = (fi.Extension ?? "").ToLowerInvariant();
+                            double kb = Math.Round(fi.Length / 1024.0, 1);
+                            _pet.TriggerHoldNote();
+                            SoundFx.Play(PetSoundKind.Eat);
+                            ChangeAffection(1, false, true);
+
+                            if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif")
+                            {
+                                try
+                                {
+                                    using (System.Drawing.Image img = System.Drawing.Image.FromFile(path))
+                                    {
+                                        ShowSpeech(string.Format("收到图片「{0}」({1}×{2}, {3}KB)！路径已复制喵~", fi.Name, img.Width, img.Height, kb), 4.8);
+                                        return;
+                                    }
+                                }
+                                catch { }
+                            }
+                            else if ((ext == ".cs" || ext == ".py" || ext == ".js" || ext == ".ts" || ext == ".json" || ext == ".md" || ext == ".txt" || ext == ".html" || ext == ".css") && fi.Length < 2097152)
+                            {
+                                try
+                                {
+                                    int lines = File.ReadAllLines(path).Length;
+                                    ShowSpeech(string.Format("收到「{0}」({1}行, {2}KB)！路径已复制喵~", fi.Name, lines, kb), 4.8);
+                                    return;
+                                }
+                                catch { }
+                            }
+                            ShowSpeech(string.Format("收到文件「{0}」({1}KB)！路径已帮你复制到剪贴板喵~", fi.Name, kb), 4.5);
+                        }
+                    }
+                }
+                else if (e.Data.GetDataPresent(DataFormats.UnicodeText))
+                {
+                    string txt = e.Data.GetData(DataFormats.UnicodeText) as string;
+                    if (!string.IsNullOrEmpty(txt))
+                    {
+                        txt = txt.Trim();
+                        if (txt.Length > 1000) txt = txt.Substring(0, 1000);
+                        _settings.SavedMemo = txt;
+                        _settings.Save();
+                        _pet.TriggerHoldNote();
+                        SoundFx.Play(PetSoundKind.Pat);
+                        ChangeAffection(1, false, true);
+                        ShowSpeech("小纸条收好啦！右键「全桌面联动 → 查看/复制随身小便签」随时取用喵~", 4.6);
+                    }
+                }
+            }
+            catch { }
         }
 
         private void SetFocusPassThrough(bool enabled)
@@ -1765,22 +2256,33 @@ namespace HakimiPet
 
         private void TogglePomodoro()
         {
-            if (_pomodoroActive)
+            if (_pomodoroActive) CancelPomodoro();
+            else StartPomodoroMinutes(25);
+        }
+
+        private void StartPomodoroMinutes(int minutes)
+        {
+            _pomodoroActive = true;
+            _pomodoroEndUtc = DateTime.UtcNow.AddMinutes(minutes);
+            if (_miPomodoro != null) _miPomodoro.Header = "取消当前番茄钟";
+            if (_trayPomodoroItem != null) _trayPomodoroItem.Text = "取消当前番茄钟";
+            SoundFx.Play(PetSoundKind.Pat);
+            UpdateStatusBadge(_latestSnapshot);
+            ShowSpeech(string.Format("{0} 分钟番茄钟启动！一起专注冲刺喵~", minutes), 3.4);
+        }
+
+        private void CancelPomodoro()
+        {
+            if (!_pomodoroActive)
             {
-                _pomodoroActive = false;
-                if (_miPomodoro != null) _miPomodoro.Header = "开始 25 分钟番茄钟";
-                UpdateStatusBadge(_latestSnapshot);
-                ShowSpeech("番茄钟已取消喵~", 2.4);
+                ShowSpeech("当前没有进行中的番茄钟喵~", 2.2);
+                return;
             }
-            else
-            {
-                _pomodoroActive = true;
-                _pomodoroEndUtc = DateTime.UtcNow.AddMinutes(25);
-                if (_miPomodoro != null) _miPomodoro.Header = "取消当前番茄钟";
-                SoundFx.Play(PetSoundKind.Pat);
-                UpdateStatusBadge(_latestSnapshot);
-                ShowSpeech("25 分钟番茄钟启动！一起专注冲刺喵~", 3.4);
-            }
+            _pomodoroActive = false;
+            if (_miPomodoro != null) _miPomodoro.Header = "开始 25 分钟番茄钟";
+            if (_trayPomodoroItem != null) _trayPomodoroItem.Text = "开始 25 分钟番茄钟";
+            UpdateStatusBadge(_latestSnapshot);
+            ShowSpeech("番茄钟已取消喵~", 2.4);
         }
 
         private void SetWaterReminderMinutes(int minutes)
@@ -2007,6 +2509,11 @@ namespace HakimiPet
                         label = string.Format("● 番茄 {0:D2}:{1:D2}", (int)rem.TotalMinutes, rem.Seconds);
                         color = Color.FromRgb(255, 168, 132);
                     }
+                    else if (_isMusicGrooving)
+                    {
+                        label = "♪ 听歌蹦迪中";
+                        color = Color.FromRgb(236, 178, 255);
+                    }
                     else
                     {
                         label = "● 在线待机";
@@ -2032,6 +2539,7 @@ namespace HakimiPet
             SaveCurrentPosition();
             if (_animTimer != null) _animTimer.Stop();
             if (_syncEngine != null) _syncEngine.Dispose();
+            if (_desktopMonitor != null) _desktopMonitor.Dispose();
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;

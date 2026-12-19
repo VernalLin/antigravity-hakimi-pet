@@ -22,7 +22,11 @@ namespace HakimiPet
         StretchWake,
         Dizzy,
         Walking,
-        CuriousLook
+        CuriousLook,
+        HoldNote,
+        GamingChill,
+        OverloadWarn,
+        DanceShow
     }
 
     public enum PeekEdge
@@ -50,7 +54,7 @@ namespace HakimiPet
 
     public class HakimiSpriteControl : Canvas
     {
-        private readonly Dictionary<string, BitmapImage> _sprites = new Dictionary<string, BitmapImage>();
+        private readonly Dictionary<string, BitmapSource> _sprites = new Dictionary<string, BitmapSource>();
         private readonly Canvas _spriteRig;
         private readonly System.Windows.Controls.Image _prevImage;
         private readonly System.Windows.Controls.Image _mainImage;
@@ -75,6 +79,16 @@ namespace HakimiPet
         private int _walkLeftCount = 2;
         private int _actionVariant = 0;
         private int _moodVariant = 0;
+        private bool _musicDanceActive = false;
+        private float _musicPeak = 0f;
+        private double _musicNoteCooldown = 0.0;
+        private int _danceFrameCount = 0;
+        private double _dancePhase = 0.0;
+        private int _idleAnimCount = 0;
+        private int _codingAnimCount = 0;
+        private int _sleepyAnimCount = 0;
+        private int _happyAnimCount = 0;
+        private double _loopAnimPhase = 0.0;
 
         private PetMood _mood = PetMood.Idle;
         private ActionOverlay _action = ActionOverlay.None;
@@ -82,6 +96,16 @@ namespace HakimiPet
         private double _actionDuration;
         private string _currentKey = "";
         private double _crossfade = 1.0; // 0..1 transition progress
+        private double _crossfadeDuration = 0.14;
+
+        // 3-phase (Intro -> Loop -> Outro) video sequence controller for seamless transitions
+        private string _activeSeqPrefix = "";
+        private int _activeSeqCount = 0;
+        private double _seqFrame = 0.0;
+        private int _seqDir = 1;
+        private bool _seqInLoop = false;
+        private bool _seqOutro = false;
+        public bool IsSeqOutroActive { get { return _seqOutro; } }
 
         // Blink state (only on "idle" sprite)
         private double _time;
@@ -273,7 +297,8 @@ namespace HakimiPet
                 "stretch", "full",
                 "walk_r1", "walk_r2", "walk_r3", "walk_r4",
                 "walk_l1", "walk_l2", "walk_l3", "walk_l4",
-                "peek_top", "peek_left", "peek_right", "perch"
+                "peek_top", "peek_left", "peek_right", "perch",
+                "music", "overload", "gaming", "note"
             };
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
 
@@ -289,13 +314,63 @@ namespace HakimiPet
                 if (bmp != null) _sprites[k] = bmp;
             }
 
-            _walkRightCount = 0;
-            for (int i = 1; i <= 4; i++) { if (_sprites.ContainsKey("walk_r" + i)) _walkRightCount = i; else break; }
-            if (_walkRightCount < 1) _walkRightCount = 1;
+            // Slice 5 high-FPS global-aligned video sprite sheets into frozen CroppedBitmaps
+            LoadSpriteSheet(asm, baseDir, "sheet_idle_anim.png", "idle_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, "sheet_coding_anim.png", "coding_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, "sheet_sleepy_anim.png", "sleepy_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, "sheet_happy_anim.png", "happy_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, "sheet_dance_anim.png", "dance_", 4, 28);
 
-            _walkLeftCount = 0;
-            for (int i = 1; i <= 4; i++) { if (_sprites.ContainsKey("walk_l" + i)) _walkLeftCount = i; else break; }
+            _walkRightCount = CountSeq("walk_r", 4, false);
+            if (_walkRightCount < 1) _walkRightCount = 1;
+            _walkLeftCount = CountSeq("walk_l", 4, false);
             if (_walkLeftCount < 1) _walkLeftCount = 1;
+            _danceFrameCount = CountSeq("dance_", 32, true);
+            _idleAnimCount = CountSeq("idle_anim_", 32, true);
+            _codingAnimCount = CountSeq("coding_anim_", 32, true);
+            _sleepyAnimCount = CountSeq("sleepy_anim_", 32, true);
+            _happyAnimCount = CountSeq("happy_anim_", 32, true);
+        }
+
+        private void LoadSpriteSheet(Assembly asm, string baseDir, string sheetFile, string prefix, int cols, int frameCount)
+        {
+            BitmapImage sheet = TryLoadResource(asm, sheetFile);
+            if (sheet == null)
+            {
+                string disk = System.IO.Path.Combine(baseDir, "assets", sheetFile);
+                if (File.Exists(disk)) sheet = TryLoadDisk(disk);
+            }
+            if (sheet == null) return;
+
+            int rows = (int)Math.Ceiling((double)frameCount / cols);
+            int cellW = sheet.PixelWidth / cols;
+            int cellH = sheet.PixelHeight / rows;
+            if (cellW <= 0 || cellH <= 0) return;
+
+            for (int i = 0; i < frameCount; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                try
+                {
+                    CroppedBitmap cb = new CroppedBitmap(sheet, new Int32Rect(col * cellW, row * cellH, cellW, cellH));
+                    cb.Freeze();
+                    _sprites[string.Format("{0}{1:D2}", prefix, i + 1)] = cb;
+                }
+                catch { }
+            }
+        }
+
+        private int CountSeq(string prefix, int maxCount, bool twoDigit)
+        {
+            int count = 0;
+            for (int i = 1; i <= maxCount; i++)
+            {
+                string key = twoDigit ? string.Format("{0}{1:D2}", prefix, i) : (prefix + i);
+                if (_sprites.ContainsKey(key)) count = i;
+                else break;
+            }
+            return count;
         }
 
         private static BitmapImage TryLoadResource(Assembly asm, string resName)
@@ -339,7 +414,7 @@ namespace HakimiPet
         private void SwitchSprite(string key, bool instant)
         {
             if (_currentKey == key) return;
-            BitmapImage next;
+            BitmapSource next;
             if (!_sprites.TryGetValue(key, out next))
             {
                 if (!_sprites.TryGetValue("idle", out next)) return;
@@ -347,8 +422,13 @@ namespace HakimiPet
 
             bool blinkSwap = (_currentKey == "idle" && key == "idle_blink") || (_currentKey == "idle_blink" && key == "idle");
             bool walkSwap = (_action == ActionOverlay.Walking) && key.StartsWith("walk_", StringComparison.Ordinal);
+            bool seqSwap = SameSeqPrefix(_currentKey, key, "dance_") ||
+                           SameSeqPrefix(_currentKey, key, "idle_anim_") ||
+                           SameSeqPrefix(_currentKey, key, "coding_anim_") ||
+                           SameSeqPrefix(_currentKey, key, "sleepy_anim_") ||
+                           SameSeqPrefix(_currentKey, key, "happy_anim_");
 
-            if (instant || blinkSwap || walkSwap || _mainImage.Source == null)
+            if (instant || blinkSwap || walkSwap || seqSwap || _mainImage.Source == null)
             {
                 _mainImage.Source = next;
                 _mainImage.Opacity = 1.0;
@@ -389,6 +469,43 @@ namespace HakimiPet
         {
             _affectionLevel = level;
             _showAccessory = showAccessory;
+        }
+
+        public void SetMusicBeat(bool active, float peak)
+        {
+            _musicDanceActive = active;
+            _musicPeak = peak;
+        }
+
+        public void TriggerHoldNote()
+        {
+            StartAction(ActionOverlay.HoldNote, 3.2);
+            TriggerHop(115);
+            _squashPulse = 1.15;
+            EmitBurst(ParticleKind.Sparkle, 3);
+        }
+
+        public void TriggerGamingCheer()
+        {
+            StartAction(ActionOverlay.GamingChill, 4.2);
+            TriggerHop(125);
+            _squashPulse = 1.15;
+            EmitBurst(ParticleKind.Sparkle, 3);
+        }
+
+        public void TriggerOverloadAlert()
+        {
+            StartAction(ActionOverlay.OverloadWarn, 4.2);
+            _squashPulse = 1.2;
+            EmitParticle(ParticleKind.Exclaim, 154, 30, 8, -28, 0, 1.1);
+        }
+
+        public void TriggerDanceShow(double seconds)
+        {
+            StartAction(ActionOverlay.DanceShow, seconds);
+            _dancePhase = 0.0;
+            EmitBurst(ParticleKind.MusicNote, 3);
+            EmitBurst(ParticleKind.Sparkle, 3);
         }
 
         public bool IsPeeking
@@ -629,10 +746,11 @@ namespace HakimiPet
             _time += dt;
             if (_squashPulse > 0) _squashPulse = Math.Max(0, _squashPulse - dt * 5.2);
 
-            // Crossfade progress (0.11s smooth transition)
+            // Crossfade progress (smooth 0.14s-0.22s ease transition between distinct poses)
             if (_crossfade < 1.0)
             {
-                _crossfade = Math.Min(1.0, _crossfade + dt / 0.11);
+                double dur = (_crossfadeDuration > 0.04) ? _crossfadeDuration : 0.14;
+                _crossfade = Math.Min(1.0, _crossfade + dt / dur);
                 _mainImage.Opacity = _crossfade;
                 _prevImage.Opacity = 1.0 - _crossfade;
             }
@@ -691,13 +809,19 @@ namespace HakimiPet
             string desired = ResolveSpriteKey(dt);
             SwitchSprite(desired, false);
 
-            // Compute smooth procedural transform (NEVER negative ScaleX -> preserves heterochromia & right-ear star!)
-            double breath = Math.Sin(_time * 2.5);
+            // Compute smooth procedural transform (disable artificial wobble when playing real high-FPS video animations!)
+            bool isVideoAnim = _currentKey.StartsWith("idle_anim_", StringComparison.Ordinal) ||
+                               _currentKey.StartsWith("coding_anim_", StringComparison.Ordinal) ||
+                               _currentKey.StartsWith("sleepy_anim_", StringComparison.Ordinal) ||
+                               _currentKey.StartsWith("happy_anim_", StringComparison.Ordinal) ||
+                               _currentKey.StartsWith("dance_", StringComparison.Ordinal);
+
+            double breath = isVideoAnim ? 0.0 : Math.Sin(_time * 2.5);
             double squash = Math.Sin(_squashPulse * Math.PI) * 0.078;
             double sx = 1.0 + squash;
             double sy = 1.0 - squash + breath * 0.016;
             double ty = _hopOffsetY;
-            double rot = _dragSway + _leanCurrent;
+            double rot = _dragSway + (isVideoAnim ? (_leanCurrent * 0.25) : _leanCurrent);
             double rigOpacity = 1.0;
 
             if (_isDragging || _isAirborne)
@@ -743,6 +867,44 @@ namespace HakimiPet
             {
                 rot += Math.Sin(_time * 26.0) * 4.0;
             }
+            else if (_action == ActionOverlay.OverloadWarn)
+            {
+                rot += Math.Sin(_time * 28.0) * 4.2;
+                ty += -Math.Abs(Math.Sin(_time * 16.0)) * 3.5;
+            }
+            else if (_action == ActionOverlay.GamingChill)
+            {
+                ty += -Math.Abs(Math.Sin(_time * 6.0)) * 3.5;
+                rot += Math.Sin(_time * 3.2) * 3.2;
+            }
+            else if (_action == ActionOverlay.HoldNote)
+            {
+                rot += Math.Sin(_time * 3.5) * 3.5;
+            }
+            else if (_action == ActionOverlay.DanceShow)
+            {
+                // Pure high-FPS Veo dance animation (no conflicting artificial sway)
+                _musicNoteCooldown -= dt;
+                if (_musicNoteCooldown <= 0)
+                {
+                    _musicNoteCooldown = 0.42;
+                    EmitParticle((_rng.Next(2) == 0) ? ParticleKind.MusicNote : ParticleKind.Sparkle,
+                        66 + _rng.Next(0, 112), 34, (_rng.NextDouble() - 0.5) * 34, -34, 0, 1.15);
+                }
+            }
+            else if (_action == ActionOverlay.None && _mood == PetMood.Idle && _musicDanceActive && _peekEdge == PeekEdge.None && !_isPerching)
+            {
+                // Subtle beat pulse on top of pure 18fps Veo dance animation
+                double p = Math.Min(1.0, _musicPeak * 1.5);
+                ty += -p * 4.0;
+
+                _musicNoteCooldown -= dt;
+                if (p > 0.16 && _musicNoteCooldown <= 0)
+                {
+                    _musicNoteCooldown = 0.45;
+                    EmitParticle(ParticleKind.MusicNote, 68 + _rng.Next(0, 108), 34, (_rng.NextDouble() - 0.5) * 32, -30 - p * 18, 0, 1.15);
+                }
+            }
             else if (_action == ActionOverlay.Walking)
             {
                 // Natural gentle stride bob for true side-view walk sprites
@@ -762,8 +924,11 @@ namespace HakimiPet
             }
             else if (_mood == PetMood.Coding || _mood == PetMood.RunningCommand)
             {
-                ty += -Math.Abs(Math.Sin(_time * 14.0)) * 3.5;
-                rot += Math.Sin(_time * 7.0) * 1.8;
+                if (!isVideoAnim)
+                {
+                    ty += -Math.Abs(Math.Sin(_time * 14.0)) * 3.5;
+                    rot += Math.Sin(_time * 7.0) * 1.8;
+                }
             }
             else if (_mood == PetMood.Searching)
             {
@@ -780,20 +945,26 @@ namespace HakimiPet
             }
             else if (_mood == PetMood.Happy)
             {
-                ty += -Math.Abs(Math.Sin(_time * 7.2)) * 8.5;
-                rot += Math.Sin(_time * 7.2) * 4.2;
+                if (!isVideoAnim)
+                {
+                    ty += -Math.Abs(Math.Sin(_time * 7.2)) * 8.5;
+                    rot += Math.Sin(_time * 7.2) * 4.2;
+                }
             }
             else if (_mood == PetMood.Sleepy || _mood == PetMood.Offline)
             {
-                double slow = Math.Sin(_time * 1.3);
-                sx = 1.02 + slow * 0.022;
-                sy = 0.97 - slow * 0.022;
-                ty = 5.0;
+                if (!isVideoAnim)
+                {
+                    double slow = Math.Sin(_time * 1.3);
+                    sx = 1.02 + slow * 0.022;
+                    sy = 0.97 - slow * 0.022;
+                    ty = 5.0;
+                }
                 rigOpacity = (_mood == PetMood.Offline) ? 0.78 : 1.0;
             }
             else
             {
-                rot += Math.Sin(_time * 1.6) * 1.6;
+                if (!isVideoAnim) rot += Math.Sin(_time * 1.6) * 1.6;
             }
 
             // Smooth peeking slide-out from behind AGY window border + sneaky multi-stage choreography
@@ -946,18 +1117,119 @@ namespace HakimiPet
 
         private string ResolveSpriteKey(double dt)
         {
-            if (_isDragging || _isAirborne) return "dragged";
-            if (_mood == PetMood.Hissing) return "hissing";
+            if (_isDragging || _isAirborne) { ResetVideoSeq(); return "dragged"; }
+            if (_mood == PetMood.Hissing) { ResetVideoSeq(); return "hissing"; }
 
             // Dedicated sneaky edge-gripping sprites when peeking from behind AGY window border!
             if (_peekEdge != PeekEdge.None)
             {
+                ResetVideoSeq();
                 if (_peekEdge == PeekEdge.Top && _sprites.ContainsKey("peek_top")) return "peek_top";
                 if (_peekEdge == PeekEdge.Right && _sprites.ContainsKey("peek_right")) return "peek_right";
                 if (_peekEdge == PeekEdge.Left && _sprites.ContainsKey("peek_left")) return "peek_left";
                 if (_peekShyDip > 0.08 || _peekCursorHide > 0.25) return "shy";
                 return (_blinkRemain > 0 && _sprites.ContainsKey("idle_blink")) ? "idle_blink" : "idle";
             }
+
+            // Determine desired high-FPS video sequence (Intro -> Loop -> Outro)
+            string desiredSeq = "";
+            int desiredCount = 0;
+            double desiredFps = 16.0;
+
+            if (_action == ActionOverlay.DanceShow && _danceFrameCount >= 2)
+            {
+                desiredSeq = "dance_";
+                desiredCount = _danceFrameCount;
+                desiredFps = 16.5;
+            }
+            else if ((_action == ActionOverlay.Petting || _action == ActionOverlay.SpinJump) && _happyAnimCount >= 2)
+            {
+                desiredSeq = "happy_anim_";
+                desiredCount = _happyAnimCount;
+                desiredFps = 17.5;
+            }
+            else if (_action == ActionOverlay.None && !_isPerching)
+            {
+                if (_mood == PetMood.Happy && _happyAnimCount >= 2)
+                {
+                    desiredSeq = "happy_anim_";
+                    desiredCount = _happyAnimCount;
+                    desiredFps = 17.5;
+                }
+                else if ((_mood == PetMood.Coding || _mood == PetMood.RunningCommand) && _codingAnimCount >= 2)
+                {
+                    desiredSeq = "coding_anim_";
+                    desiredCount = _codingAnimCount;
+                    desiredFps = 18.0;
+                }
+                else if ((_mood == PetMood.Sleepy || _mood == PetMood.Offline) && _sleepyAnimCount >= 2)
+                {
+                    desiredSeq = "sleepy_anim_";
+                    desiredCount = _sleepyAnimCount;
+                    desiredFps = 14.5;
+                }
+                else if (_mood == PetMood.Idle && _musicDanceActive && _danceFrameCount >= 2)
+                {
+                    desiredSeq = "dance_";
+                    desiredCount = _danceFrameCount;
+                    desiredFps = 14.5 + Math.Min(1.0, _musicPeak * 1.6) * 5.5;
+                }
+            }
+
+            // 3-phase Video Sequence State Machine: Intro (0..loopStart) -> Loop (loopStart..N-1) -> Outro (unwind back to 0)
+            if (!string.IsNullOrEmpty(_activeSeqPrefix))
+            {
+                if (desiredSeq == _activeSeqPrefix)
+                {
+                    _seqOutro = false;
+                    int loopStart = Math.Min(6, Math.Max(1, _activeSeqCount - 2));
+                    int maxIdx = _activeSeqCount - 1;
+                    _seqFrame += dt * desiredFps * _seqDir;
+                    if (!_seqInLoop)
+                    {
+                        if (_seqFrame >= loopStart)
+                        {
+                            _seqInLoop = true;
+                        }
+                    }
+                    if (_seqInLoop)
+                    {
+                        if (_seqFrame >= maxIdx) { _seqFrame = maxIdx; _seqDir = -1; }
+                        else if (_seqFrame <= loopStart) { _seqFrame = loopStart; _seqDir = 1; }
+                    }
+                    int fi = Math.Max(0, Math.Min(maxIdx, (int)Math.Round(_seqFrame)));
+                    return string.Format("{0}{1:D2}", _activeSeqPrefix, fi + 1);
+                }
+                else
+                {
+                    // Play smooth Outro (收势) unwinding back down to frame 0 before exiting!
+                    _seqOutro = true;
+                    _seqFrame -= dt * 24.0;
+                    if (_seqFrame > 0.15)
+                    {
+                        int fi = Math.Max(0, Math.Min(_activeSeqCount - 1, (int)Math.Round(_seqFrame)));
+                        return string.Format("{0}{1:D2}", _activeSeqPrefix, fi + 1);
+                    }
+                    // Reached neutral frame 0 -> hand off cleanly with silky 0.22s crossfade!
+                    ResetVideoSeq();
+                    _crossfadeDuration = 0.22;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(desiredSeq))
+            {
+                // Start clean Intro (起势) from frame 0 with silky 0.22s crossfade!
+                _activeSeqPrefix = desiredSeq;
+                _activeSeqCount = desiredCount;
+                _seqFrame = 0.0;
+                _seqDir = 1;
+                _seqInLoop = false;
+                _seqOutro = false;
+                _crossfadeDuration = 0.22;
+                return desiredSeq + "01";
+            }
+
+            _crossfadeDuration = 0.14;
 
             switch (_action)
             {
@@ -979,6 +1251,14 @@ namespace HakimiPet
                     return "dizzy";
                 case ActionOverlay.CuriousLook:
                     return "searching";
+                case ActionOverlay.HoldNote:
+                    return _sprites.ContainsKey("note") ? "note" : "happy";
+                case ActionOverlay.GamingChill:
+                    return _sprites.ContainsKey("gaming") ? "gaming" : "happy";
+                case ActionOverlay.OverloadWarn:
+                    return _sprites.ContainsKey("overload") ? "overload" : "startled";
+                case ActionOverlay.DanceShow:
+                    return _sprites.ContainsKey("music") ? "music" : "happy";
                 case ActionOverlay.Walking:
                     if (_walkDir > 0)
                     {
@@ -1015,8 +1295,42 @@ namespace HakimiPet
                 case PetMood.Offline:
                     return (((int)(_time / 2.6)) % 2 == 1 && _sprites.ContainsKey("sleepy_2")) ? "sleepy_2" : "sleepy";
                 default:
+                    if (_musicDanceActive && _sprites.ContainsKey("music")) return "music";
+                    if (_idleAnimCount >= 2)
+                    {
+                        _loopAnimPhase += dt * 15.0;
+                        return ResolvePingPongKey("idle_anim_", _idleAnimCount, _loopAnimPhase);
+                    }
                     return (_blinkRemain > 0 && _sprites.ContainsKey("idle_blink")) ? "idle_blink" : "idle";
             }
+        }
+
+        private void ResetVideoSeq()
+        {
+            _activeSeqPrefix = "";
+            _activeSeqCount = 0;
+            _seqFrame = 0.0;
+            _seqDir = 1;
+            _seqInLoop = false;
+            _seqOutro = false;
+        }
+
+        private static bool SameSeqPrefix(string a, string b, string prefix)
+        {
+            return a.StartsWith(prefix, StringComparison.Ordinal) && b.StartsWith(prefix, StringComparison.Ordinal);
+        }
+
+        private string ResolvePingPongDanceKey()
+        {
+            return ResolvePingPongKey("dance_", _danceFrameCount, _dancePhase);
+        }
+
+        private static string ResolvePingPongKey(string prefix, int count, double phase)
+        {
+            int period = Math.Max(1, (count - 1) * 2);
+            int pos = ((int)phase) % period;
+            int idx = (pos < count) ? pos : (period - pos);
+            return string.Format("{0}{1:D2}", prefix, idx + 1);
         }
 
         private void EmitAmbientParticles(double dt)

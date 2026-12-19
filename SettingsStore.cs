@@ -23,6 +23,11 @@ namespace HakimiPet
         public bool SoundEnabled { get; set; }
         public bool ShowAffectionAccessory { get; set; }
         public int WaterReminderMinutes { get; set; }
+        public bool MusicBeatSync { get; set; }
+        public bool DesktopAppSync { get; set; }
+        public bool HardwareLoadAlert { get; set; }
+        public bool ClipboardErrorRadar { get; set; }
+        public string SavedMemo { get; set; }
         public int Affection { get; set; }
         public int TotalSnacksFed { get; set; }
         public string LastGreetingPeriod { get; set; }
@@ -44,6 +49,11 @@ namespace HakimiPet
             SoundEnabled = true;
             ShowAffectionAccessory = true;
             WaterReminderMinutes = 50;
+            MusicBeatSync = true;
+            DesktopAppSync = true;
+            HardwareLoadAlert = true;
+            ClipboardErrorRadar = false;
+            SavedMemo = "";
             Affection = 10;
             TotalSnacksFed = 0;
             LastGreetingPeriod = "";
