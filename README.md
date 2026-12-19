@@ -1,4 +1,5 @@
-<h1 align="center">Antigravity Hakimi Pet 🐾（哈基米猫娘桌宠）</h1>
+<h1 align="center">🐾 哈基米猫娘桌宠 · Gemini / Antigravity 桌面宠物</h1>
+<p align="center"><b>Antigravity Hakimi Pet</b> — Windows 零依赖 Live2D 级全桌面联动桌宠</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-5B8CFF?style=flat-square" alt="Windows" />
