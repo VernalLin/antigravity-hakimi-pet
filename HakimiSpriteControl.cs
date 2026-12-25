@@ -75,6 +75,7 @@ namespace HakimiPet
         private int _affectionLevel = 1;
         private bool _showAccessory = true;
         private bool _isPerching = false;
+        private string _activeSkin = "";
         private int _walkRightCount = 2;
         private int _walkLeftCount = 2;
         private int _actionVariant = 0;
@@ -286,6 +287,36 @@ namespace HakimiPet
             SwitchSprite("idle", true);
         }
 
+        public void ReloadSkin(string skinName)
+        {
+            _activeSkin = skinName ?? "";
+            _sprites.Clear();
+            ResetVideoSeq();
+            LoadSprites();
+            _currentKey = "";
+            SwitchSprite("idle", true);
+        }
+
+        public static string[] ListAvailableSkins()
+        {
+            List<string> list = new List<string>();
+            try
+            {
+                string skinsDir = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins");
+                if (Directory.Exists(skinsDir))
+                {
+                    string[] dirs = Directory.GetDirectories(skinsDir);
+                    for (int i = 0; i < dirs.Length; i++)
+                    {
+                        string name = System.IO.Path.GetFileName(dirs[i]);
+                        if (!string.IsNullOrEmpty(name)) list.Add(name);
+                    }
+                }
+            }
+            catch { }
+            return list.ToArray();
+        }
+
         private void LoadSprites()
         {
             Assembly asm = Assembly.GetExecutingAssembly();
@@ -301,25 +332,21 @@ namespace HakimiPet
                 "music", "overload", "gaming", "note"
             };
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string skinDir = string.IsNullOrEmpty(_activeSkin) ? "" : System.IO.Path.Combine(baseDir, "skins", _activeSkin);
 
             for (int i = 0; i < keys.Length; i++)
             {
                 string k = keys[i];
-                BitmapImage bmp = TryLoadResource(asm, k + ".png");
-                if (bmp == null)
-                {
-                    string disk = System.IO.Path.Combine(baseDir, "assets", k + ".png");
-                    if (File.Exists(disk)) bmp = TryLoadDisk(disk);
-                }
+                BitmapImage bmp = TryLoadSkinOrEmbedded(asm, baseDir, skinDir, k + ".png");
                 if (bmp != null) _sprites[k] = bmp;
             }
 
             // Slice 5 high-FPS global-aligned video sprite sheets into frozen CroppedBitmaps
-            LoadSpriteSheet(asm, baseDir, "sheet_idle_anim.png", "idle_anim_", 4, 28);
-            LoadSpriteSheet(asm, baseDir, "sheet_coding_anim.png", "coding_anim_", 4, 28);
-            LoadSpriteSheet(asm, baseDir, "sheet_sleepy_anim.png", "sleepy_anim_", 4, 28);
-            LoadSpriteSheet(asm, baseDir, "sheet_happy_anim.png", "happy_anim_", 4, 28);
-            LoadSpriteSheet(asm, baseDir, "sheet_dance_anim.png", "dance_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, skinDir, "sheet_idle_anim.png", "idle_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, skinDir, "sheet_coding_anim.png", "coding_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, skinDir, "sheet_sleepy_anim.png", "sleepy_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, skinDir, "sheet_happy_anim.png", "happy_anim_", 4, 28);
+            LoadSpriteSheet(asm, baseDir, skinDir, "sheet_dance_anim.png", "dance_", 4, 28);
 
             _walkRightCount = CountSeq("walk_r", 4, false);
             if (_walkRightCount < 1) _walkRightCount = 1;
@@ -332,14 +359,29 @@ namespace HakimiPet
             _happyAnimCount = CountSeq("happy_anim_", 32, true);
         }
 
-        private void LoadSpriteSheet(Assembly asm, string baseDir, string sheetFile, string prefix, int cols, int frameCount)
+        private static BitmapImage TryLoadSkinOrEmbedded(Assembly asm, string baseDir, string skinDir, string fileName)
         {
-            BitmapImage sheet = TryLoadResource(asm, sheetFile);
-            if (sheet == null)
+            if (!string.IsNullOrEmpty(skinDir))
             {
-                string disk = System.IO.Path.Combine(baseDir, "assets", sheetFile);
-                if (File.Exists(disk)) sheet = TryLoadDisk(disk);
+                string skinFile = System.IO.Path.Combine(skinDir, fileName);
+                if (File.Exists(skinFile))
+                {
+                    BitmapImage skinBmp = TryLoadDisk(skinFile);
+                    if (skinBmp != null) return skinBmp;
+                }
             }
+            BitmapImage bmp = TryLoadResource(asm, fileName);
+            if (bmp == null)
+            {
+                string disk = System.IO.Path.Combine(baseDir, "assets", fileName);
+                if (File.Exists(disk)) bmp = TryLoadDisk(disk);
+            }
+            return bmp;
+        }
+
+        private void LoadSpriteSheet(Assembly asm, string baseDir, string skinDir, string sheetFile, string prefix, int cols, int frameCount)
+        {
+            BitmapImage sheet = TryLoadSkinOrEmbedded(asm, baseDir, skinDir, sheetFile);
             if (sheet == null) return;
 
             int rows = (int)Math.Ceiling((double)frameCount / cols);
@@ -506,6 +548,14 @@ namespace HakimiPet
             _dancePhase = 0.0;
             EmitBurst(ParticleKind.MusicNote, 3);
             EmitBurst(ParticleKind.Sparkle, 3);
+        }
+
+        public void TriggerWaitingTap()
+        {
+            TriggerHop(175);
+            _squashPulse = 1.25;
+            EmitParticle(ParticleKind.Exclaim, 116, 24, 0, -34, 0, 1.1);
+            EmitBurst(ParticleKind.Sparkle, 2);
         }
 
         public bool IsPeeking
@@ -943,6 +993,12 @@ namespace HakimiPet
                 rot += Math.Sin(_time * 36.0) * 3.4;
                 ty += -Math.Abs(Math.Sin(_time * 18.0)) * 4.0;
             }
+            else if (_mood == PetMood.WaitingConfirm)
+            {
+                // Rhythmic attention-grabbing glass-tap hop!
+                ty += -Math.Abs(Math.Sin(_time * 8.5)) * 7.5;
+                rot += Math.Sin(_time * 8.5) * 4.2;
+            }
             else if (_mood == PetMood.Happy)
             {
                 if (!isVideoAnim)
@@ -1291,6 +1347,8 @@ namespace HakimiPet
                 case PetMood.Thinking:
                 case PetMood.Worried:
                     return "thinking";
+                case PetMood.WaitingConfirm:
+                    return _sprites.ContainsKey("note") ? "note" : "startled";
                 case PetMood.Sleepy:
                 case PetMood.Offline:
                     return (((int)(_time / 2.6)) % 2 == 1 && _sprites.ContainsKey("sleepy_2")) ? "sleepy_2" : "sleepy";
@@ -1365,6 +1423,11 @@ namespace HakimiPet
             {
                 _fxTimer = 0;
                 EmitParticle(ParticleKind.AngerVein, 158 + _rng.Next(-16, 16), 36, (_rng.NextDouble() - 0.5) * 18, -30, 0, 1.0);
+            }
+            else if (_mood == PetMood.WaitingConfirm && _fxTimer > 0.72)
+            {
+                _fxTimer = 0;
+                EmitParticle(ParticleKind.Exclaim, 86 + _rng.Next(0, 68), 30, (_rng.NextDouble() - 0.5) * 16, -34, 0, 1.05);
             }
             else if (_action == ActionOverlay.Dizzy && _fxTimer > 0.55)
             {

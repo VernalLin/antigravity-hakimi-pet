@@ -27,6 +27,20 @@ namespace HakimiPet
         public bool DesktopAppSync { get; set; }
         public bool HardwareLoadAlert { get; set; }
         public bool ClipboardErrorRadar { get; set; }
+        public bool LockPosition { get; set; }
+        public bool SnapToScreenEdge { get; set; }
+        public string ActiveSkin { get; set; }
+        public bool WeatherEnabled { get; set; }
+        public string WeatherCity { get; set; }
+        public string LlmBaseUrl { get; set; }
+        public string LlmModel { get; set; }
+        public string LlmApiKey { get; set; }
+        public string StatsDate { get; set; }
+        public int TodayTasksDone { get; set; }
+        public int TodayCodingOps { get; set; }
+        public int TodayCommandOps { get; set; }
+        public int TodayErrorsCaught { get; set; }
+        public int TodayCompanionMinutes { get; set; }
         public string SavedMemo { get; set; }
         public int Affection { get; set; }
         public int TotalSnacksFed { get; set; }
@@ -53,6 +67,20 @@ namespace HakimiPet
             DesktopAppSync = true;
             HardwareLoadAlert = true;
             ClipboardErrorRadar = false;
+            LockPosition = false;
+            SnapToScreenEdge = true;
+            ActiveSkin = "";
+            WeatherEnabled = false;
+            WeatherCity = "";
+            LlmBaseUrl = "https://api.deepseek.com/v1";
+            LlmModel = "deepseek-chat";
+            LlmApiKey = "";
+            StatsDate = DateTime.Now.ToString("yyyy-MM-dd");
+            TodayTasksDone = 0;
+            TodayCodingOps = 0;
+            TodayCommandOps = 0;
+            TodayErrorsCaught = 0;
+            TodayCompanionMinutes = 0;
             SavedMemo = "";
             Affection = 10;
             TotalSnacksFed = 0;
@@ -78,11 +106,31 @@ namespace HakimiPet
                 if (loaded.Scale < 0.6 || loaded.Scale > 1.6) loaded.Scale = 1.0;
                 if (loaded.Affection < 0) loaded.Affection = 10;
                 if (loaded.WaterReminderMinutes < 0 || loaded.WaterReminderMinutes > 240) loaded.WaterReminderMinutes = 50;
+                if (loaded.ActiveSkin == null) loaded.ActiveSkin = "";
+                if (loaded.WeatherCity == null) loaded.WeatherCity = "";
+                if (string.IsNullOrEmpty(loaded.LlmBaseUrl)) loaded.LlmBaseUrl = "https://api.deepseek.com/v1";
+                if (string.IsNullOrEmpty(loaded.LlmModel)) loaded.LlmModel = "deepseek-chat";
+                if (loaded.LlmApiKey == null) loaded.LlmApiKey = "";
+                loaded.EnsureTodayStats();
                 return loaded;
             }
             catch
             {
                 return new PetSettings();
+            }
+        }
+
+        public void EnsureTodayStats()
+        {
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            if (StatsDate != today)
+            {
+                StatsDate = today;
+                TodayTasksDone = 0;
+                TodayCodingOps = 0;
+                TodayCommandOps = 0;
+                TodayErrorsCaught = 0;
+                TodayCompanionMinutes = 0;
             }
         }
 

@@ -22,7 +22,8 @@ namespace HakimiPet
         Searching,
         Worried,
         Hissing,
-        Happy
+        Happy,
+        WaitingConfirm
     }
 
     public class SyncSnapshot
@@ -38,8 +39,11 @@ namespace HakimiPet
         public string TaskTitle { get; set; }
         public int CompletionSerial { get; set; }
         public bool IsLongTurnCompletion { get; set; }
+        public int WaitingSerial { get; set; }
         public int ErrorSerial { get; set; }
         public int ConsecutiveErrors { get; set; }
+        public int SessionCodingOps { get; set; }
+        public int SessionCommandOps { get; set; }
         public DateTime LastActivityUtc { get; set; }
 
         public SyncSnapshot()
@@ -65,6 +69,7 @@ namespace HakimiPet
             public long Offset = -1;
             public int LastStep = -1;
             public bool TurnActive;
+            public bool WaitingForUser;
             public DateTime LastWriteUtc = DateTime.MinValue;
             public DateTime LastEventUtc = DateTime.MinValue;
             public DateTime TurnStartUtc = DateTime.MinValue;
@@ -107,6 +112,7 @@ namespace HakimiPet
         private DateTime _lastApiQueryUtc = DateTime.MinValue;
         private bool _apiGotState;
         private bool _apiRunning;
+        private bool _apiWaiting;
         private bool _apiCancelling;
         private bool _wasApiRunning;
 
@@ -118,6 +124,9 @@ namespace HakimiPet
         private DateTime _hissCooldownUntilUtc = DateTime.MinValue;
         private int _consecutiveErrors;
         private int _completionSerial;
+        private int _waitingSerial;
+        private int _sessionCodingOps;
+        private int _sessionCommandOps;
         private bool _lastCompletionWasLong;
         private int _errorSerial;
         private string _taskTitle = "";
@@ -363,6 +372,7 @@ namespace HakimiPet
             if (type == "USER_INPUT")
             {
                 fs.TurnActive = true;
+                fs.WaitingForUser = false;
                 fs.TurnStartUtc = now;
                 fs.BusyMood = PetMood.Thinking;
                 fs.BusyTool = "";
@@ -385,21 +395,46 @@ namespace HakimiPet
                 if (status == "ERROR")
                 {
                     fs.TurnActive = false;
+                    fs.WaitingForUser = false;
                     if (live) RegisterError(now);
+                }
+                else if (status == "WAITING_FOR_USER" || status == "PENDING_APPROVAL")
+                {
+                    fs.TurnActive = true;
+                    fs.WaitingForUser = true;
+                    if (live) _waitingSerial++;
                 }
                 else if (tc >= 0)
                 {
                     string tool = PickTool(line.Substring(tc));
                     fs.TurnActive = true;
                     fs.BusyTool = tool;
-                    fs.BusyMood = MapToolToMood(tool);
-                    fs.BusyMessage = MapToolToMessage(tool);
+                    string tl = (tool ?? "").ToLowerInvariant();
+                    if (tl.Contains("ask_question") || tl.Contains("request_user") || tl.Contains("confirm"))
+                    {
+                        fs.WaitingForUser = true;
+                        fs.BusyMood = PetMood.WaitingConfirm;
+                        fs.BusyMessage = "主人！Antigravity 正在等你确认/回复喵~";
+                        if (live) _waitingSerial++;
+                    }
+                    else
+                    {
+                        fs.WaitingForUser = false;
+                        fs.BusyMood = MapToolToMood(tool);
+                        fs.BusyMessage = MapToolToMessage(tool);
+                        if (live)
+                        {
+                            if (fs.BusyMood == PetMood.Coding) _sessionCodingOps++;
+                            else if (fs.BusyMood == PetMood.RunningCommand) _sessionCommandOps++;
+                        }
+                    }
                 }
                 else if (ci >= 0)
                 {
                     // 不带工具调用的回复 = 本回合最终答复
                     bool wasLong = (fs.TurnStartUtc != DateTime.MinValue && (now - fs.TurnStartUtc).TotalSeconds >= 20.0);
                     fs.TurnActive = false;
+                    fs.WaitingForUser = false;
                     if (live)
                     {
                         _completionSerial++;
@@ -410,6 +445,7 @@ namespace HakimiPet
                 else
                 {
                     fs.TurnActive = true;
+                    fs.WaitingForUser = false;
                     fs.BusyMood = PetMood.Thinking;
                     fs.BusyTool = "";
                     fs.BusyMessage = "大脑飞速运转思考中…";
@@ -419,6 +455,7 @@ namespace HakimiPet
             {
                 // 工具结果返回，模型继续思考下一步
                 fs.TurnActive = true;
+                fs.WaitingForUser = false;
                 fs.BusyMood = PetMood.Thinking;
                 fs.BusyTool = "";
                 fs.BusyMessage = "消化结果中，思考下一步喵…";
@@ -523,6 +560,9 @@ namespace HakimiPet
 
             snap.TaskTitle = _taskTitle;
             snap.CompletionSerial = _completionSerial;
+            snap.WaitingSerial = _waitingSerial;
+            snap.SessionCodingOps = _sessionCodingOps;
+            snap.SessionCommandOps = _sessionCommandOps;
             snap.IsLongTurnCompletion = _lastCompletionWasLong;
             snap.ErrorSerial = _errorSerial;
             snap.ConsecutiveErrors = _consecutiveErrors;
@@ -568,15 +608,21 @@ namespace HakimiPet
             }
 
             bool anyTurn = false;
+            bool anyWaiting = (_apiGotState && _apiWaiting);
             FileState newest = null;
             List<string> prune = null;
             foreach (KeyValuePair<string, FileState> kv in _files)
             {
                 FileState fs = kv.Value;
-                if (fs.TurnActive && (now - fs.LastWriteUtc).TotalSeconds > TurnTimeoutSeconds) fs.TurnActive = false;
+                if (fs.TurnActive && (now - fs.LastWriteUtc).TotalSeconds > TurnTimeoutSeconds)
+                {
+                    fs.TurnActive = false;
+                    fs.WaitingForUser = false;
+                }
                 if (fs.TurnActive)
                 {
                     anyTurn = true;
+                    if (fs.WaitingForUser) anyWaiting = true;
                     if (newest == null || fs.LastEventUtc > newest.LastEventUtc) newest = fs;
                 }
                 else if ((now - fs.LastWriteUtc).TotalMinutes > 30)
@@ -599,7 +645,13 @@ namespace HakimiPet
 
             snap.RunState = busy ? "BUSY" : "IDLE";
 
-            if (now < _hissUntilUtc)
+            if (anyWaiting)
+            {
+                snap.RunState = "WAITING";
+                snap.Mood = PetMood.WaitingConfirm;
+                snap.StatusMessage = "主人！Antigravity 正在等你确认/回复喵，点我切回去~";
+            }
+            else if (now < _hissUntilUtc)
             {
                 snap.Mood = PetMood.Hissing;
                 snap.StatusMessage = "连续翻车！哈——！！气死本喵了！";
@@ -707,6 +759,7 @@ namespace HakimiPet
             Dictionary<string, object> root = _serializer.DeserializeObject(json) as Dictionary<string, object>;
             _apiGotState = false;
             _apiRunning = false;
+            _apiWaiting = false;
             _apiCancelling = false;
             if (root == null) return;
             object convsObj;
@@ -726,6 +779,10 @@ namespace HakimiPet
                 object rsObj;
                 string rs = st.TryGetValue("runState", out rsObj) && rsObj != null ? rsObj.ToString() : "";
                 if (rs == "RUN_STATE_RUNNING") _apiRunning = true;
+                else if (rs == "RUN_STATE_WAITING_FOR_USER" || rs == "RUN_STATE_AWAITING_APPROVAL")
+                {
+                    _apiWaiting = true;
+                }
                 else if (rs == "RUN_STATE_CANCELLING") _apiCancelling = true;
             }
         }

@@ -82,7 +82,18 @@ namespace HakimiPet
         private Forms.NotifyIcon _trayIcon;
         private SyncSnapshot _latestSnapshot = new SyncSnapshot();
         private int _lastCompletionSerial;
+        private int _lastWaitingSerial;
         private int _lastErrorSerial;
+        private int _lastSessionCodingOps;
+        private int _lastSessionCommandOps;
+        private DateTime _lastWaitingRemindUtc = DateTime.MinValue;
+        private DateTime _lastCompanionMinuteUtc = DateTime.UtcNow;
+
+        // Floating companion panels (Stats Dashboard + AI Chat Bar) & Screen-Edge Dock
+        private DashboardCardWindow _dashboardCard;
+        private ChatBarWindow _chatWindow;
+        private readonly LlmChatClient _llmClient = new LlmChatClient();
+        private PeekEdge _screenDockedEdge = PeekEdge.None;
 
         // Long-press drag, throw & bounded drop physics
         private bool _mouseDownPending;
@@ -196,7 +207,12 @@ namespace HakimiPet
         private MenuItem _miShowBubble;
         private MenuItem _miFullscreenHide;
         private MenuItem _miExitWithAgy;
+        private MenuItem _miLockPos;
+        private MenuItem _miSnapEdge;
+        private MenuItem _miWeatherEnabled;
+        private MenuItem _miSkinsMenu;
         private Forms.ToolStripMenuItem _trayFocusItem;
+        private Forms.ToolStripMenuItem _trayLockItem;
         private Forms.ToolStripMenuItem _traySoundItem;
         private Forms.ToolStripMenuItem _trayPomodoroItem;
         private int _lastCpuPct;
@@ -274,6 +290,10 @@ namespace HakimiPet
             layout.Children.Add(_bubbleBorder);
 
             _pet = new HakimiSpriteControl();
+            if (!string.IsNullOrEmpty(_settings.ActiveSkin))
+            {
+                _pet.ReloadSkin(_settings.ActiveSkin);
+            }
             Canvas.SetLeft(_pet, 20);
             Canvas.SetTop(_pet, 52);
             layout.Children.Add(_pet);
@@ -311,6 +331,7 @@ namespace HakimiPet
             UpdateAffectionMenuText();
             _pet.SetAffectionVisual(GetAffectionLevel(), _settings.ShowAffectionAccessory);
             InitTrayIcon();
+            if (_settings.WeatherEnabled) RefreshWeather(false, true);
 
             _desktopMonitor = new DesktopMonitor();
             _syncEngine = new AntigravitySyncEngine(lsAddress, csrfToken, conversationId);
@@ -430,12 +451,21 @@ namespace HakimiPet
             menu.Items.Add(new Separator());
 
             // 2. Top-level 1-click quick actions (most frequently used!)
+            MenuItem miQuickChat = new MenuItem { Header = "和哈基米聊天 (AI / 离线陪聊)" };
+            miQuickChat.Click += delegate { ToggleChatWindow(); };
+            menu.Items.Add(miQuickChat);
+
+            MenuItem miQuickCard = new MenuItem { Header = "今日战绩与天气卡片" };
+            miQuickCard.Click += delegate { ToggleDashboardCard(); };
+            menu.Items.Add(miQuickCard);
+
             MenuItem miQuickDance = new MenuItem { Header = "来一段真实热舞！(28帧丝滑动画)" };
             miQuickDance.Click += delegate
             {
                 WakeIfSleeping();
                 StopPatrol();
                 if (_isPerchingOnAgy) ExitPerch();
+                if (_screenDockedEdge != PeekEdge.None) UndockFromScreenEdge();
                 _pet.TriggerDanceShow(8.5);
                 SoundFx.Play(PetSoundKind.LevelUp);
                 ChangeAffection(2, false, true);
@@ -446,6 +476,10 @@ namespace HakimiPet
             _miPerchActiveNow = new MenuItem { Header = "趴在当前活跃窗口顶部 (任意应用)", IsCheckable = true, IsChecked = false };
             _miPerchActiveNow.Click += delegate { TogglePerchOnActiveWindow(); };
             menu.Items.Add(_miPerchActiveNow);
+
+            _miLockPos = new MenuItem { Header = "锁定位置 (防误拖/不乱跑)", IsCheckable = true, IsChecked = _settings.LockPosition };
+            _miLockPos.Click += delegate { SetLockPosition(_miLockPos.IsChecked); };
+            menu.Items.Add(_miLockPos);
 
             _miFocusMode = new MenuItem { Header = "专注防误触模式 (半透明+鼠标穿透)", IsCheckable = true, IsChecked = false };
             _miFocusMode.Click += delegate { SetFocusPassThrough(_miFocusMode.IsChecked); };
@@ -512,6 +546,7 @@ namespace HakimiPet
             AddDemoItem(miDemo, "CPU 飙高冒汗扇风", delegate { _pet.TriggerOverloadAlert(); ShowSpeech("哇呀主机好烫！CPU 在疯狂轰鸣喵！", 4.0); });
             AddDemoItem(miDemo, "拿手柄陪玩游戏", delegate { _pet.TriggerGamingCheer(); ShowSpeech("手柄就位！带本喵一起上分喵~", 4.0); });
             AddDemoItem(miDemo, "抱小纸条收便签", delegate { _pet.TriggerHoldNote(); ShowSpeech("把文件或文字直接拖到本喵身上就能收好哦~", 4.0); });
+            AddDemoItem(miDemo, "等你确认/审批强提醒", delegate { _manualMood = PetMood.WaitingConfirm; _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(5.0); _pet.TriggerWaitingTap(); SoundFx.Play(PetSoundKind.Reminder); ShowSpeech("主人！Antigravity 正在等你确认/回复呢，点本喵立刻切回去喵~", 5.0); });
             miPlay.Items.Add(miDemo);
 
             menu.Items.Add(miPlay);
@@ -582,6 +617,23 @@ namespace HakimiPet
                     : "剪贴板报错雷达已关闭喵~", 3.2);
             };
             miSync.Items.Add(_miClipboardRadar);
+
+            _miWeatherEnabled = new MenuItem { Header = "本地天气播报 (免 API Key)", IsCheckable = true, IsChecked = _settings.WeatherEnabled };
+            _miWeatherEnabled.Click += delegate
+            {
+                _settings.WeatherEnabled = _miWeatherEnabled.IsChecked;
+                _settings.Save();
+                if (_settings.WeatherEnabled)
+                {
+                    ShowSpeech("正在帮你查当地天气喵…", 2.8);
+                    RefreshWeather(true, true);
+                }
+                else
+                {
+                    ShowSpeech("已关闭本地天气拉取喵~", 2.5);
+                }
+            };
+            miSync.Items.Add(_miWeatherEnabled);
 
             miSync.Items.Add(new Separator());
 
@@ -703,13 +755,32 @@ namespace HakimiPet
             };
             miPrefs.Items.Add(_miFullscreenHide);
 
+            _miSnapEdge = new MenuItem { Header = "拖近屏幕左右边缘自动磁吸探头", IsCheckable = true, IsChecked = _settings.SnapToScreenEdge };
+            _miSnapEdge.Click += delegate
+            {
+                _settings.SnapToScreenEdge = _miSnapEdge.IsChecked;
+                if (!_settings.SnapToScreenEdge && _screenDockedEdge != PeekEdge.None) UndockFromScreenEdge();
+                _settings.Save();
+            };
+            miPrefs.Items.Add(_miSnapEdge);
+
+            _miSkinsMenu = new MenuItem { Header = "切换皮肤包 (skins/)" };
+            _miSkinsMenu.SubmenuOpened += delegate { PopulateSkinsSubmenu(); };
+            PopulateSkinsSubmenu();
+            miPrefs.Items.Add(_miSkinsMenu);
+
             miPrefs.Items.Add(new Separator());
+
+            MenuItem miDockRight = new MenuItem { Header = "贴靠屏幕右边缘探头" };
+            miDockRight.Click += delegate { DockToScreenEdge(PeekEdge.Left); };
+            miPrefs.Items.Add(miDockRight);
 
             MenuItem miResetPos = new MenuItem { Header = "回到屏幕右下角" };
             miResetPos.Click += delegate
             {
                 ExitPeekImmediate();
                 ExitPerch();
+                UndockFromScreenEdge();
                 StopPatrol();
                 _isAirborne = false;
                 Rect wa = SystemParameters.WorkArea;
@@ -739,6 +810,206 @@ namespace HakimiPet
             if (_traySoundItem != null) _traySoundItem.Checked = enabled;
             _settings.Save();
             if (enabled) SoundFx.Play(PetSoundKind.Pat);
+        }
+
+        private void SetLockPosition(bool locked)
+        {
+            _settings.LockPosition = locked;
+            if (_miLockPos != null) _miLockPos.IsChecked = locked;
+            if (_trayLockItem != null) _trayLockItem.Checked = locked;
+            if (locked)
+            {
+                StopPatrol();
+                _chaseMouseMode = false;
+                if (_miChaseMode != null) _miChaseMode.IsChecked = false;
+            }
+            _settings.Save();
+            ShowSpeech(locked ? "已锁定位置！不会被误拖也不会乱跑，摸头和右键照常可用喵~" : "位置已解锁，本喵又能自由溜达啦~", 3.2);
+        }
+
+        private void DockToScreenEdge(PeekEdge edge)
+        {
+            if (edge != PeekEdge.Left && edge != PeekEdge.Right) return;
+            ExitPeekImmediate();
+            ExitPerch();
+            StopPatrol();
+            _isAirborne = false;
+            _screenDockedEdge = edge;
+            Rect wa = SystemParameters.WorkArea;
+            double scale = _settings.Scale;
+            if (edge == PeekEdge.Left)
+            {
+                // Grips right edge of screen, peeking leftward
+                Left = wa.Right - 251.5 * scale;
+            }
+            else
+            {
+                // Grips left edge of screen, peeking rightward
+                Left = wa.Left - 28.0 * scale;
+            }
+            Top = Math.Max(wa.Top + 10, Math.Min(wa.Bottom - Height - 10, Top));
+            _badgeBorder.Visibility = Visibility.Collapsed;
+            _pet.SetPeekMode(edge, true);
+            SoundFx.Play(PetSoundKind.Peek);
+            ShowSpeech("磁吸贴边成功！不挡视线啦，长按可以把本喵拎回来喵~", 3.4);
+        }
+
+        private void UndockFromScreenEdge()
+        {
+            if (_screenDockedEdge == PeekEdge.None) return;
+            _screenDockedEdge = PeekEdge.None;
+            _pet.SetPeekMode(PeekEdge.None, false);
+            _badgeBorder.Visibility = Visibility.Visible;
+            Canvas.SetTop(_bubbleBorder, 6.0);
+        }
+
+        private void PopulateSkinsSubmenu()
+        {
+            if (_miSkinsMenu == null) return;
+            _miSkinsMenu.Items.Clear();
+
+            MenuItem miDef = new MenuItem { Header = "内置默认 (哈基米)", IsCheckable = true, IsChecked = string.IsNullOrEmpty(_settings.ActiveSkin) };
+            miDef.Click += delegate
+            {
+                _settings.ActiveSkin = "";
+                _settings.Save();
+                _pet.ReloadSkin("");
+                ShowSpeech("已切回原版哈基米皮肤喵~", 2.8);
+            };
+            _miSkinsMenu.Items.Add(miDef);
+
+            string[] skins = HakimiSpriteControl.ListAvailableSkins();
+            for (int i = 0; i < skins.Length; i++)
+            {
+                string skinName = skins[i];
+                MenuItem mi = new MenuItem
+                {
+                    Header = skinName,
+                    IsCheckable = true,
+                    IsChecked = string.Equals(_settings.ActiveSkin, skinName, StringComparison.OrdinalIgnoreCase)
+                };
+                mi.Click += delegate
+                {
+                    _settings.ActiveSkin = skinName;
+                    _settings.Save();
+                    _pet.ReloadSkin(skinName);
+                    ShowSpeech("换装皮肤「" + skinName + "」成功喵~", 3.0);
+                };
+                _miSkinsMenu.Items.Add(mi);
+            }
+
+            _miSkinsMenu.Items.Add(new Separator());
+            MenuItem miOpenSkins = new MenuItem { Header = "打开 skins 文件夹 (放入自定义 PNG/雪碧图)" };
+            miOpenSkins.Click += delegate
+            {
+                try
+                {
+                    string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins");
+                    Directory.CreateDirectory(dir);
+                    Process.Start("explorer.exe", dir);
+                    ShowSpeech("在 skins\\新建文件夹 里放入同名 PNG 即可热加载换装喵~", 4.0);
+                }
+                catch { }
+            };
+            _miSkinsMenu.Items.Add(miOpenSkins);
+        }
+
+        private void ToggleDashboardCard()
+        {
+            if (_dashboardCard == null)
+            {
+                _dashboardCard = new DashboardCardWindow(delegate
+                {
+                    if (!_settings.WeatherEnabled)
+                    {
+                        _settings.WeatherEnabled = true;
+                        if (_miWeatherEnabled != null) _miWeatherEnabled.IsChecked = true;
+                        _settings.Save();
+                    }
+                    RefreshWeather(true, true);
+                });
+            }
+            if (_dashboardCard.IsVisible)
+            {
+                _dashboardCard.Hide();
+                return;
+            }
+            _settings.EnsureTodayStats();
+            int lv = GetAffectionLevel();
+            _dashboardCard.UpdateData(_settings, lv, GetAffectionTitle(lv), _satiety, _lastCpuPct, _lastRamPct, WeatherClient.Cached);
+            PositionCompanionWindow(_dashboardCard, 290, 260);
+            _dashboardCard.Show();
+            _dashboardCard.Activate();
+            if (_settings.WeatherEnabled && WeatherClient.Cached == null) RefreshWeather(false, false);
+        }
+
+        private void ToggleChatWindow()
+        {
+            if (_chatWindow == null)
+            {
+                _chatWindow = new ChatBarWindow(
+                    _settings,
+                    _llmClient,
+                    delegate { return GetAffectionLevel(); },
+                    delegate(string msg, bool isReply)
+                    {
+                        if (!isReply)
+                        {
+                            _manualMood = PetMood.Thinking;
+                            _manualOverrideUntilUtc = DateTime.UtcNow.AddSeconds(12.0);
+                            ShowSpeech(msg, 5.0);
+                        }
+                        else
+                        {
+                            _manualOverrideUntilUtc = DateTime.MinValue;
+                            _pet.TriggerHeadPat(true);
+                            SoundFx.Play(PetSoundKind.Pat);
+                            ChangeAffection(1, false, true);
+                            ShowSpeech(msg, 6.5);
+                        }
+                    });
+            }
+            if (_chatWindow.IsVisible)
+            {
+                _chatWindow.Hide();
+                return;
+            }
+            PositionCompanionWindow(_chatWindow, 316, 260);
+            _chatWindow.Show();
+            _chatWindow.Activate();
+            _chatWindow.FocusInput();
+        }
+
+        private void PositionCompanionWindow(Window panel, double estW, double estH)
+        {
+            Rect wa = SystemParameters.WorkArea;
+            double x = Left - estW - 10;
+            if (x < wa.Left + 8) x = Left + Width + 10;
+            if (x + estW > wa.Right - 8) x = wa.Right - estW - 12;
+            double y = Top;
+            if (y + estH > wa.Bottom - 8) y = wa.Bottom - estH - 12;
+            if (y < wa.Top + 8) y = wa.Top + 10;
+            panel.Left = x;
+            panel.Top = y;
+        }
+
+        private void RefreshWeather(bool force, bool announce)
+        {
+            WeatherClient.FetchAsync(_settings.WeatherCity, force, delegate(WeatherInfo info)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (_dashboardCard != null && _dashboardCard.IsVisible)
+                    {
+                        int lv = GetAffectionLevel();
+                        _dashboardCard.UpdateData(_settings, lv, GetAffectionTitle(lv), _satiety, _lastCpuPct, _lastRamPct, info);
+                    }
+                    if (announce && info != null)
+                    {
+                        ShowSpeech(string.Format("☀ {0} {1} {2}°C，{3}", info.City, info.Desc, info.TempC, info.Tip), 5.0);
+                    }
+                }));
+            });
         }
 
         private static void AddDemoItem(MenuItem parent, string title, Action onClick)
@@ -776,10 +1047,25 @@ namespace HakimiPet
             {
                 Dispatcher.BeginInvoke(new Action(delegate { Show(); DoFeedSnack(); }));
             });
+            cms.Items.Add("和哈基米聊天 (AI)", null, delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { Show(); ToggleChatWindow(); }));
+            });
+            cms.Items.Add("今日战绩与天气卡片", null, delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { Show(); ToggleDashboardCard(); }));
+            });
             cms.Items.Add("切回 Antigravity", null, delegate
             {
                 Dispatcher.BeginInvoke(new Action(delegate { FocusAntigravityWindow(); }));
             });
+            _trayLockItem = new Forms.ToolStripMenuItem("锁定位置 (防误拖)");
+            _trayLockItem.Checked = _settings.LockPosition;
+            _trayLockItem.Click += delegate
+            {
+                Dispatcher.BeginInvoke(new Action(delegate { SetLockPosition(!_settings.LockPosition); }));
+            };
+            cms.Items.Add(_trayLockItem);
             _trayPomodoroItem = new Forms.ToolStripMenuItem("开始 25 分钟番茄钟");
             _trayPomodoroItem.Click += delegate
             {
@@ -1139,8 +1425,15 @@ namespace HakimiPet
         private void BeginLongPressDrag()
         {
             _mouseDownPending = false;
+            if (_settings.LockPosition)
+            {
+                ShowSpeech("当前已锁定位置防误拖啦，右键菜单可随时解锁喵~", 2.8);
+                return;
+            }
             StopPatrol();
             if (_isPerchingOnAgy) ExitPerch();
+            bool pulledFromDock = (_screenDockedEdge != PeekEdge.None);
+            if (pulledFromDock) UndockFromScreenEdge();
             bool pulledFromPeek = (_inPeekSession || _pet.IsPeeking);
             if (pulledFromPeek)
             {
@@ -1249,6 +1542,25 @@ namespace HakimiPet
             Rect wa = SystemParameters.WorkArea;
             double maxGroundY = GetGroundTop(wa);
 
+            // Magnetic screen-edge docking when dragged close to left/right edge of screen!
+            if (_settings.SnapToScreenEdge)
+            {
+                double scale = _settings.Scale;
+                double bodyCenterX = Left + Width * 0.5;
+                if (Left <= wa.Left - 24 * scale || bodyCenterX <= wa.Left + 52 * scale)
+                {
+                    _shakeEnergy = 0;
+                    DockToScreenEdge(PeekEdge.Right);
+                    return;
+                }
+                if (Left + Width >= wa.Right + 24 * scale || bodyCenterX >= wa.Right - 52 * scale)
+                {
+                    _shakeEnergy = 0;
+                    DockToScreenEdge(PeekEdge.Left);
+                    return;
+                }
+            }
+
             // Settle gently within a small range below release point (NOT all the way to screen bottom!)
             double speed = Math.Sqrt(_velX * _velX + _velY * _velY);
             double dropRange = (speed > 240.0) ? Math.Min(90.0, 32.0 + speed * 0.055) : 22.0;
@@ -1304,7 +1616,13 @@ namespace HakimiPet
                 return;
             }
 
-            // Clicking happy cat right after task completion jumps straight to Antigravity!
+            // Clicking waiting-confirm or happy cat jumps straight to Antigravity!
+            if (_latestSnapshot.Mood == PetMood.WaitingConfirm)
+            {
+                FocusAntigravityWindow();
+                _pet.TriggerWaitingTap();
+                return;
+            }
             if (_latestSnapshot.Mood == PetMood.Happy)
             {
                 FocusAntigravityWindow();
@@ -1440,12 +1758,34 @@ namespace HakimiPet
                 if (snap.Mood != PetMood.Idle) StopPatrol();
 
                 DateTime now = DateTime.UtcNow;
+                _settings.EnsureTodayStats();
+                if (snap.SessionCodingOps > _lastSessionCodingOps)
+                {
+                    _settings.TodayCodingOps += (snap.SessionCodingOps - _lastSessionCodingOps);
+                    _lastSessionCodingOps = snap.SessionCodingOps;
+                }
+                if (snap.SessionCommandOps > _lastSessionCommandOps)
+                {
+                    _settings.TodayCommandOps += (snap.SessionCommandOps - _lastSessionCommandOps);
+                    _lastSessionCommandOps = snap.SessionCommandOps;
+                }
+
                 if (now > _manualOverrideUntilUtc)
                 {
+                    // Waiting-for-user / approval alert!
+                    if (snap.WaitingSerial != _lastWaitingSerial)
+                    {
+                        _lastWaitingSerial = snap.WaitingSerial;
+                        _lastWaitingRemindUtc = now;
+                        SoundFx.Play(PetSoundKind.Reminder);
+                        _pet.TriggerWaitingTap();
+                        ShowSpeech("主人！Antigravity 正在等你确认/回复呢，点本喵立刻切回去喵~", 7.0);
+                    }
                     // Completion event with task title + affection bonus + chime!
-                    if (snap.CompletionSerial != _lastCompletionSerial)
+                    else if (snap.CompletionSerial != _lastCompletionSerial)
                     {
                         _lastCompletionSerial = snap.CompletionSerial;
+                        _settings.TodayTasksDone++;
                         int oldLv = GetAffectionLevel();
                         ChangeAffection(1, false, true);
                         if (GetAffectionLevel() == oldLv)
@@ -1463,6 +1803,8 @@ namespace HakimiPet
                     else if (snap.ErrorSerial != _lastErrorSerial)
                     {
                         _lastErrorSerial = snap.ErrorSerial;
+                        _settings.TodayErrorsCaught++;
+                        _settings.Save();
                         ShowSpeech(snap.StatusMessage, 5.0);
                     }
                     else if (snap.Mood != prevMood)
@@ -1511,6 +1853,26 @@ namespace HakimiPet
                 }
                 CheckFullscreenGame();
                 SampleDesktopWideSync(now);
+                // Track daily companion minutes & refresh DashboardCard if open
+                if ((now - _lastCompanionMinuteUtc).TotalSeconds >= 60.0)
+                {
+                    _lastCompanionMinuteUtc = now;
+                    _settings.EnsureTodayStats();
+                    _settings.TodayCompanionMinutes++;
+                    _settings.Save();
+                }
+                if (_latestSnapshot.Mood == PetMood.WaitingConfirm && (now - _lastWaitingRemindUtc).TotalSeconds >= 25.0)
+                {
+                    _lastWaitingRemindUtc = now;
+                    SoundFx.Play(PetSoundKind.Reminder);
+                    _pet.TriggerWaitingTap();
+                    ShowSpeech("还在等你点确认呢主人~ 点我切回 Antigravity 喵！", 5.0);
+                }
+                if (_dashboardCard != null && _dashboardCard.IsVisible)
+                {
+                    int lv = GetAffectionLevel();
+                    _dashboardCard.UpdateData(_settings, lv, GetAffectionTitle(lv), _satiety, _lastCpuPct, _lastRamPct, WeatherClient.Cached);
+                }
                 if (_pomodoroActive)
                 {
                     if (now >= _pomodoroEndUtc)
@@ -1625,7 +1987,7 @@ namespace HakimiPet
             double curDipX, curDipY;
             bool gotCursor = TryGetCursorDip(out curDipX, out curDipY);
 
-            if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _chaseMouseMode && gotCursor && effectiveMood != PetMood.Offline)
+            if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _screenDockedEdge == PeekEdge.None && !_settings.LockPosition && _chaseMouseMode && gotCursor && effectiveMood != PetMood.Offline)
             {
                 StopPatrol();
                 double targetX = Math.Max(wa.Left + 10, Math.Min(wa.Right - Width - 10, curDipX - Width * 0.5));
@@ -1641,7 +2003,7 @@ namespace HakimiPet
                     _pet.SetWalking(false, 1);
                 }
             }
-            else if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _settings.AllowPatrol && effectiveMood == PetMood.Idle && !_pet.IsPerformingAction)
+            else if (!_isDragging && !_isAirborne && !_inPeekSession && !_returningFromPeek && !_isPerchingOnAgy && _screenDockedEdge == PeekEdge.None && !_settings.LockPosition && _settings.AllowPatrol && effectiveMood == PetMood.Idle && !_pet.IsPerformingAction)
             {
                 if (_isPatrolling)
                 {
@@ -1704,7 +2066,7 @@ namespace HakimiPet
 
         private void UpdateAgyBorderPeek(DateTime now, PetMood mood, Rect wa)
         {
-            if (_isDragging || _isAirborne || _chaseMouseMode) return;
+            if (_isDragging || _isAirborne || _chaseMouseMode || _settings.LockPosition || _screenDockedEdge != PeekEdge.None) return;
 
             bool isWorkingMood = (mood == PetMood.Thinking || mood == PetMood.Coding || mood == PetMood.RunningCommand || mood == PetMood.Searching || mood == PetMood.Worried);
             bool demoActive = now < _demoPeekUntilUtc;
@@ -2493,6 +2855,10 @@ namespace HakimiPet
                     label = "● 已完成(点我查看)";
                     color = Color.FromRgb(255, 165, 210);
                     break;
+                case PetMood.WaitingConfirm:
+                    label = "🔔 等你确认(点我)";
+                    color = Color.FromRgb(255, 216, 108);
+                    break;
                 case PetMood.Sleepy:
                     label = "● 打盹中";
                     color = Color.FromRgb(175, 185, 235);
@@ -2540,6 +2906,8 @@ namespace HakimiPet
             if (_animTimer != null) _animTimer.Stop();
             if (_syncEngine != null) _syncEngine.Dispose();
             if (_desktopMonitor != null) _desktopMonitor.Dispose();
+            if (_dashboardCard != null) { try { _dashboardCard.Close(); } catch { } }
+            if (_chatWindow != null) { try { _chatWindow.Close(); } catch { } }
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;

@@ -48,6 +48,9 @@ $argsList = @(
 ) + $resArgs + @(
     (Join-Path $root "SettingsStore.cs"),
     (Join-Path $root "SoundFx.cs"),
+    (Join-Path $root "WeatherClient.cs"),
+    (Join-Path $root "LlmChatClient.cs"),
+    (Join-Path $root "FloatingPanels.cs"),
     (Join-Path $root "DesktopMonitor.cs"),
     (Join-Path $root "SyncEngine.cs"),
     (Join-Path $root "HakimiSpriteControl.cs"),
